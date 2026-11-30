@@ -50,27 +50,12 @@ func framedStream(t testing.TB, payloads ...[]byte) []byte {
 // readFrame runs once per protocol message. A per-call scratch buffer showed up
 // as an allocation on every message during file transfers.
 func TestReadMessageDoesNotAllocatePerMessage(t *testing.T) {
-	const messages = 512
-	payload := bytes.Repeat([]byte{0xAB}, 200)
-
-	payloads := make([][]byte, messages)
-	for i := range payloads {
-		payloads[i] = payload
+	res := testing.Benchmark(BenchmarkReadMessage)
+	if got := res.AllocsPerOp(); got != 0 {
+		t.Errorf("ReadMessage allocates %d times per message, want 0", got)
 	}
-	sc := NewSecureConn(&scriptedConn{data: framedStream(t, payloads...), chunk: 1500})
-
-	// Warm the scratch buffer so the steady-state cost is what is measured.
-	if _, err := sc.ReadMessage(); err != nil {
-		t.Fatalf("warmup ReadMessage: %v", err)
-	}
-
-	allocs := testing.AllocsPerRun(100, func() {
-		if _, err := sc.ReadMessage(); err != nil && err != io.EOF {
-			t.Fatalf("ReadMessage: %v", err)
-		}
-	})
-	if allocs > 0 {
-		t.Errorf("ReadMessage allocates %.1f times per message, want 0", allocs)
+	if got := res.AllocedBytesPerOp(); got > 1024 {
+		t.Errorf("ReadMessage allocates %d bytes per message, want well under the 4 KiB scratch buffer", got)
 	}
 }
 
@@ -96,7 +81,7 @@ func TestReadMessageHandlesSplitAndCoalescedFrames(t *testing.T) {
 				t.Fatalf("chunk=%d message %d: %v", chunk, i, err)
 			}
 			if !bytes.Equal(got, want) {
-				t.Fatalf("chunk=%d message %d: got %d bytes %x..., want %d bytes", chunk, i, len(got), got[:min(8, len(got))], len(want))
+				t.Fatalf("chunk=%d message %d: got %d bytes, want %d bytes", chunk, i, len(got), len(want))
 			}
 		}
 		if _, err := sc.ReadMessage(); err != io.EOF {
@@ -175,11 +160,4 @@ func BenchmarkReadMessage(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

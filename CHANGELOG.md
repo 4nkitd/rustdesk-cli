@@ -7,14 +7,20 @@ Local `go vet` and the race-enabled test suite pass on macOS arm64 with Go 1.27.
 ### Fixed
 
 - Stop corrupting stored tags. `[tags]` arrays were truncated at the first `#` and split on every `,`, both of which the writer emits unescaped inside quoted values, so `prod#eu` reloaded as `"prod` and `team:a,b` became two tags. Because each save rewrote the parsed values, the damage persisted on disk. Arrays are now scanned quote-aware and malformed arrays are rejected instead of salvaged. Reproduced against the v0.2.0 binary.
-- `RemoveTag` compacted over the stored backing array, rewriting any slice a caller had already received from `TagsFor`. Tag mutations now allocate, and `TagsFor` hands out copies.
-- `cp` could panic mid-transfer. The progress bar clamped only its upper bound, so a percentage at or below -5 reached `strings.Repeat` with a negative count.
+- `RemoveTag` compacted over the stored backing array, rewriting any slice a caller had already received from `TagsFor`. Tag mutations now allocate, and `TagsFor` hands out copies. An existing-but-empty entry, which a hand-written `"id" = []` produces, is now removable instead of listing forever as a nameless device.
+- `progressSpinner` was not total over its input domain: a percentage at or below -5 reached `strings.Repeat` with a negative count and panicked. No transfer caller is known to produce one, so this is a latent defect rather than an observed crash. The bar is now clamped, and `cp` clamps once before printing so the bar and the percentage always agree.
 - `tunnel -L` reported the requested local port rather than the bound address. With the documented `-L 0:...` form the kernel assigns an ephemeral port, so the banner said `127.0.0.1:0` and left no way to find the listener. An empty remote host in `-L` is now rejected before dialing instead of being passed to the peer.
+- `import-gui` truncated peer metadata at the first `#` before checking for quotes, so a hostname such as `web#1` was imported as the literal `"web` and used as both the display name and a tag.
+- `auth set ""` printed "token saved" and stored nothing, after which `auth status` reported "logged in (gui)" from the desktop-app fallback. Empty and whitespace-only tokens are rejected.
+- Tables measured column widths in bytes, so a non-ASCII name or tag shifted every column to its right. Widths are now counted in runes, the last cell of each row is no longer padded, and rows longer than the header no longer panic with an index out of range. Double-width runes such as CJK remain under-counted.
 
 ### Security
 
-- `machineUUID` invoked `ioreg` through `PATH` on every platform. Its output is used directly as the secretbox key that decrypts GUI-stored peer passwords, so any writable `PATH` entry could choose that key. The helper is now `/usr/sbin/ioreg` by absolute path and runs only on darwin; machine-id files are read only on linux, where `/var/lib/dbus/machine-id` is a new fallback. Windows behaviour is unchanged: no identifier was available before and none is now.
-- Bound address-book and login response bodies at 8 MiB. Both used `io.ReadAll`, so the 30s client timeout was the only limit on what a hostile or compromised API server could stream into memory.
+- `machineUUID` invoked `ioreg` through `PATH` on every platform. Its output is used directly as the secretbox key that decrypts GUI-stored peer passwords, so any writable `PATH` entry could choose that key. The helper is now `/usr/sbin/ioreg` by absolute path and runs only on darwin. Windows behaviour is unchanged: no identifier was available before and none is now.
+- On linux the machine identifier is read from `/var/lib/dbus/machine-id` first and `/etc/machine-id` second, matching the `machine_uid` crate RustDesk reaches through `get_uuid()`. The two files diverge on cloned VMs and in containers, where the previous order derived a key that could not decrypt GUI-stored passwords.
+- Bound address-book and login response bodies at 8 MiB. Both used `io.ReadAll`, so the 30s client timeout was the only limit on what a hostile or compromised API server could stream into memory. The HTTP status is now checked before the body is read, so a large error response still reports its status.
+- Bound the online-status frame decoder. `queryOnlineTCP`, reached by `devices` and `ping`, used the package-level `DecodeFrame`, whose shared codec had no payload limit and whose two-value signature discards the decode error. A rendezvous server could declare a frame approaching the 1 GiB wire maximum and the client would keep buffering until the deadline. The shared codec now carries the 64 MiB cap and the caller handles the error.
+- `decodeFrame` returns a three-index slice, so a decoded frame's capacity stops at its own bytes rather than extending into the buffer that later reads append to.
 
 ### Performance
 
@@ -22,9 +28,15 @@ Local `go vet` and the race-enabled test suite pass on macOS arm64 with Go 1.27.
 
 ### Testing
 
+- The `cmd/rdcli` exit-contract suite could not run under `go test -cover`. The helper re-executes the instrumented test binary, which wrote "GOCOVERDIR not set" onto the stderr those tests assert on; every subtest failed, on v0.2.0 as well. The helper now gets a scratch coverage directory.
 - Added fuzz targets for the three decoders that see unauthenticated bytes: `decodePeerMessage`, `decodeRendezvousMessage` and the frame codec. Run locally without failures: 4.4M, 2.7M and 1.5M executions respectively.
 - Added a property test for `EncodeAddr`/`DecodeAddr` covering every byte and port boundary plus 50k random addresses, and two fuzz targets over the same code (2.6M and 2.4M executions). `DecodeAddr` parses `PunchHoleResponse.socket_addr` straight off the wire.
 - Pinned `humanSize` across the full `uint64` range; entry sizes come from the peer's listing and the function indexes a unit string with a loop counter.
+- `machineUUID` is now reachable through a seam that takes the OS name and its two readers, so the platform gating and the linux file order are tested rather than assumed.
+
+### Known limits
+
+- `quote` rewrites values through `WriteRune`, so a peer password or tag containing invalid UTF-8 is replaced with `U+FFFD` on save. Values are round-tripped verbatim only for valid UTF-8.
 
 ## v0.2.0
 

@@ -97,7 +97,10 @@ func runCp(cmd *cobra.Command, args []string) error {
 		} else if filesDone == filesTotal {
 			pct = 100
 		}
-		if pct > 100 {
+		// Clamp here so the bar and the printed number always agree.
+		if pct < 0 {
+			pct = 0
+		} else if pct > 100 {
 			pct = 100
 		}
 		fmt.Fprintf(os.Stderr, "\r%s %d/%d files %d%%", progressSpinner(pct), filesDone, filesTotal, pct)

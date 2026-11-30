@@ -250,12 +250,12 @@ func apiLogin(base, username, password string) (string, error) {
 		return "", fmt.Errorf("api login: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("api login failed: status %d", resp.StatusCode)
+	}
 	data, err := readAPIBody(resp, "login")
 	if err != nil {
 		return "", err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("api login failed: status %d", resp.StatusCode)
 	}
 	var lr struct {
 		AccessToken string `json:"access_token"`
@@ -280,12 +280,12 @@ func apiGetAB(base, token string) ([]apiEntry, error) {
 		return nil, fmt.Errorf("address book: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("address book failed: status %d", resp.StatusCode)
+	}
 	data, err := readAPIBody(resp, "address book")
 	if err != nil {
 		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("address book failed: status %d", resp.StatusCode)
 	}
 	var entries []apiEntry
 	if err := json.Unmarshal(data, &entries); err != nil {
