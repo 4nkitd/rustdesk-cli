@@ -162,14 +162,6 @@ func runTagLs(cmd *cobra.Command, args []string) error {
 	return err
 }
 
-func newTagSource() (hbb.DeviceSource, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, fmt.Errorf("load config: %w", err)
-	}
-	return hbb.NewDeviceSource(cfg)
-}
-
 // A tag that ResolveRef can never match is write-only: it selects nothing and
 // still occupies the stored list and every listing. Removal stays unvalidated
 // so an entry an older build or a hand-edited config already stored can go.

@@ -793,25 +793,6 @@ func closeFile(f *os.File) {
 	}
 }
 
-func readLocalDirEntries(dir string) ([]*pb.FileEntry, error) {
-	return readLocalDirEntriesPolicy(dir, false)
-}
-
-func readLocalDirEntriesPolicy(dir string, includeHidden bool) ([]*pb.FileEntry, error) {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	info, err := root.Stat(".")
-	if err != nil {
-		return nil, err
-	}
-	source := &uploadSource{root: root, directories: map[string]os.FileInfo{".": info}}
-	entries, _, _, err := source.readDirectory(".", includeHidden, &transferListBudget{})
-	return entries, err
-}
-
 func localEntry(path string, fi os.FileInfo) *pb.FileEntry {
 	return &pb.FileEntry{
 		Name:         filepath.Base(path),
@@ -851,53 +832,4 @@ func parseVersion(v string) [3]int {
 		out[i] = n
 	}
 	return out
-}
-
-func ListDir(opts DialOpts, remotePath string) ([]*pb.FileEntry, error) {
-	ft, err := NewFileTransfer(opts, remotePath)
-	if err != nil {
-		return nil, err
-	}
-	defer ft.Close()
-	dir, err := ft.ReadDir(remotePath)
-	if err != nil {
-		return nil, err
-	}
-	return dir.GetEntries(), nil
-}
-
-type sendProgressAdapter struct{ fn func(uint64, uint64) }
-
-func (a sendProgressAdapter) report(filesDone, filesTotal int, doneBytes, totalBytes int64) {
-	if a.fn != nil {
-		a.fn(uint64(doneBytes), uint64(totalBytes))
-	}
-}
-
-func SendFile(opts DialOpts, localPath, remotePath string, recursive bool, onProgress func(sent, total uint64)) error {
-	ft, err := NewFileTransfer(opts, remotePath)
-	if err != nil {
-		return err
-	}
-	defer ft.Close()
-	var progress ProgressFunc
-	if onProgress != nil {
-		adapter := sendProgressAdapter{fn: onProgress}
-		progress = adapter.report
-	}
-	return ft.Send(localPath, remotePath, recursive, progress)
-}
-
-func ReceiveFile(opts DialOpts, remotePath, localPath string, recursive bool, onProgress func(recv, total uint64)) error {
-	ft, err := NewFileTransfer(opts, remotePath)
-	if err != nil {
-		return err
-	}
-	defer ft.Close()
-	var progress ProgressFunc
-	if onProgress != nil {
-		adapter := sendProgressAdapter{fn: onProgress}
-		progress = adapter.report
-	}
-	return ft.Receive(remotePath, localPath, progress)
 }

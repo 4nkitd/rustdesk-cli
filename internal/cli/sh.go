@@ -51,10 +51,6 @@ func runSh(cmd *cobra.Command, args []string) error {
 	return runShInteractiveContext(cmd.Context(), opts)
 }
 
-func runShInteractive(opts hbb.DialOpts) error {
-	return runShInteractiveContext(context.Background(), opts)
-}
-
 func runShInteractiveContext(ctx context.Context, opts hbb.DialOpts) error {
 	stdoutFd := int(os.Stdout.Fd())
 	cols, rows, err := term.GetSize(stdoutFd)
@@ -128,10 +124,6 @@ func runShInteractiveContext(ctx context.Context, opts hbb.DialOpts) error {
 			return err
 		}
 	}
-}
-
-func runShOneShot(opts hbb.DialOpts, command string, timeout time.Duration) error {
-	return runShOneShotContext(context.Background(), opts, command, timeout, os.Stdout)
 }
 
 func runShOneShotContext(ctx context.Context, opts hbb.DialOpts, command string, timeout time.Duration, output io.Writer) error {

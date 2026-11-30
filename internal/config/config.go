@@ -292,27 +292,6 @@ func GUIAccessToken() string {
 	return ""
 }
 
-// GUIAccessTokenPath returns the path of the desktop app config that holds a
-// token, or "" if none found.
-func GUIAccessTokenPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	candidates := []string{
-		filepath.Join(home, "Library", "Preferences", "com.carriez.RustDesk", "RustDesk_local.toml"),
-		filepath.Join(home, ".config", "rustdesk", "RustDesk_local.toml"),
-		filepath.Join(home, ".local", "share", "rustdesk", "RustDesk_local.toml"),
-		filepath.Join(home, "AppData", "Roaming", "RustDesk", "RustDesk_local.toml"),
-	}
-	for _, p := range candidates {
-		if tok := parseLocalAccessToken(p); tok != "" {
-			return p
-		}
-	}
-	return ""
-}
-
 func parseLocalAccessToken(path string) string {
 	data, err := os.ReadFile(path)
 	if err != nil {
