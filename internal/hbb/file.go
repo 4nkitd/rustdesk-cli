@@ -107,11 +107,13 @@ func (ft *FileTransfer) sendTransferMessage(msg *pb.Message) error {
 	return ft.conn.Send(msg)
 }
 
-// transferIdleFloor matches RustDesk's own client, which gives a silent peer
-// SEC30 before reporting Timeout (src/client/io_loop.rs). A peer on Linux or
-// macOS walks a recursive download's tree inside its connection loop and sends
-// nothing, keepalives included, until the listing is ready.
-var transferIdleFloor = 30 * time.Second
+// transferIdleFloor is the longest RustDesk's own client waits for a silent
+// peer during a download: it checks for SEC30 of silence on a timer that also
+// fires every SEC30 (src/client/io_loop.rs), so it gives up after 30 to 60s.
+// Waiting the full 60s means rdcli finishes anything the official client can.
+// A peer on Linux or macOS walks a recursive download's tree inside its
+// connection loop and sends nothing, keepalives included, until it is done.
+var transferIdleFloor = 60 * time.Second
 
 // Login clears the connection deadline on success, so a streaming loop has to
 // bound each read itself. Arming before every receive makes the window idle
