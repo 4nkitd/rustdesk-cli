@@ -20,6 +20,7 @@ func TestParsePeerFileDecodesRustDeskBase64Names(t *testing.T) {
 		{"base64_W2ZlODA6OjFdOjIxMTE4.toml", "[fe80::1]:21118"},
 		{"base64_.toml", "base64_"},
 		{"base64_!!!.toml", ""},
+		{"base64_MTIz.toml", ""},
 		{"123456789.toml", "123456789"},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
@@ -163,5 +164,77 @@ func TestImportGUIIgnoresNonCanonicalDuplicate(t *testing.T) {
 	}
 	if p := cfg.Peers["192.168.1.5:21118"]; p.Password != "00A" || len(cfg.Peers) != 1 {
 		t.Errorf("peers = %+v, want only the canonical file's password", cfg.Peers)
+	}
+}
+
+// RustDesk only encodes IDs containing <>:/\|?* (PeerConfig::path), and for
+// any other ID it reads <id>.toml, never a base64_ file. A base64_ name that
+// decodes to such an ID is not a peer RustDesk would load, so it must not
+// override, or be imported as, the real one.
+func TestImportGUIIgnoresEncodedAliasOfPlainID(t *testing.T) {
+	for _, tc := range []struct {
+		name, real, alias, id string
+		force                 bool
+	}{
+		{"alias sorts first", "zeta99.toml", "base64_emV0YTk5.toml", "zeta99", false},
+		{"force", "123.toml", "base64_MTIz.toml", "123", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peersDir := t.TempDir()
+			write := func(name, password, platform string) {
+				body := "password = [" + password + "]\n[info]\nplatform = \"" + platform + "\"\n"
+				if err := os.WriteFile(filepath.Join(peersDir, name), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(tc.real, "48, 48, 65", "Linux")
+			write(tc.alias, "49, 49, 66", "Windows")
+			t.Setenv("RDC_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+			var extra []string
+			if tc.force {
+				extra = append(extra, "--force")
+			}
+			if out := runImportGUI(t, peersDir, extra...); out != "imported 1 peers\n" {
+				t.Errorf("output = %q, want one peer imported", out)
+			}
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p := cfg.Peers[tc.id]; p.Password != "00A" || len(cfg.Peers) != 1 {
+				t.Errorf("peers = %+v, want only %s with the real file's password", cfg.Peers, tc.id)
+			}
+			if tags := cfg.TagsFor(tc.id); len(tags) != 1 || tags[0] != "linux" {
+				t.Errorf("tags = %v, want only the real file's platform", tags)
+			}
+		})
+	}
+}
+
+// When both the stale encoded entry and the decoded one exist, the decoded
+// entry wins, but a name only the stale entry had must not be thrown away.
+func TestImportGUIMigrationKeepsStaleName(t *testing.T) {
+	const stale, id = "base64_W2ZlODA6OjFdOjIxMTE4", "[fe80::1]:21118"
+	peersDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(peersDir, stale+".toml"), []byte("password = [48, 48, 65]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RDC_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Peers[stale] = config.Peer{Password: "stalepw", Name: "lab"}
+	cfg.Peers[id] = config.Peer{Password: "newpw"}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	runImportGUI(t, peersDir)
+	cfg, err = config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := cfg.Peers[id]; p.Password != "newpw" || p.Name != "lab" || len(cfg.Peers) != 1 {
+		t.Errorf("peers = %+v, want %s to keep its password and gain the stale name", cfg.Peers, id)
 	}
 }

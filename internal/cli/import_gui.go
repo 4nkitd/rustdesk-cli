@@ -148,8 +148,9 @@ func detectRustDeskPeersDir() (string, error) {
 // the padded standard base64 of the ID, and decodes it when it lists peers
 // (PeerConfig::path and PeerConfig::peers in hbb_common config.rs). Decoding is
 // as strict as the libsodium call RustDesk makes: no stray bits and no bytes
-// outside the alphabet. A name that fails, or does not decode to UTF-8, yields
-// an empty ID, which import skips.
+// outside the alphabet. A name that fails, does not decode to UTF-8, or decodes
+// to an ID RustDesk would not have encoded yields an empty ID, which import
+// skips: RustDesk loads such an ID from <id>.toml, never from this file.
 func decodeRustDeskPeerID(name string) string {
 	encoded, ok := strings.CutPrefix(name, "base64_")
 	if !ok || encoded == "" {
@@ -159,7 +160,7 @@ func decodeRustDeskPeerID(name string) string {
 		return ""
 	}
 	decoded, err := base64.StdEncoding.Strict().DecodeString(encoded)
-	if err != nil || !utf8.Valid(decoded) {
+	if err != nil || !utf8.Valid(decoded) || !strings.ContainsAny(string(decoded), `<>:/\|?*`) {
 		return ""
 	}
 	return string(decoded)
@@ -167,12 +168,18 @@ func decodeRustDeskPeerID(name string) string {
 
 // Builds before encoded names were decoded stored the file name itself as the
 // ID. Move that entry onto the decoded ID, or the two make every name and tag
-// that matches them ambiguous.
+// that matches them ambiguous. The decoded entry's values win; the stale one
+// only fills what it lacks.
 func migrateEncodedPeerID(cfg *config.Config, stale, id string) {
-	if p, ok := cfg.Peers[stale]; ok {
-		if _, exists := cfg.Peers[id]; !exists {
-			cfg.Peers[id] = p
+	if old, ok := cfg.Peers[stale]; ok {
+		p := cfg.Peers[id]
+		if p.Name == "" {
+			p.Name = old.Name
 		}
+		if p.Password == "" {
+			p.Password = old.Password
+		}
+		cfg.Peers[id] = p
 		delete(cfg.Peers, stale)
 	}
 	for _, tag := range cfg.TagsFor(stale) {
