@@ -42,13 +42,89 @@ func TestMachineUUIDIgnoresPATHShadowing(t *testing.T) {
 }
 
 func TestMachineUUIDIsPlatformGated(t *testing.T) {
-	switch runtime.GOOS {
-	case "darwin", "linux":
-		// Both branches may legitimately return a value or nil.
-	default:
-		if got := machineUUID(); got != nil {
-			t.Fatalf("machineUUID on %s = %q, want nil", runtime.GOOS, got)
+	ioreg := func() ([]byte, error) {
+		return []byte(`    "IOPlatformUUID" = "MAC-UUID"`), nil
+	}
+	readFile := func(p string) ([]byte, error) {
+		return []byte("linux-" + filepath.Base(p)), nil
+	}
+	for _, goos := range []string{"windows", "freebsd", "openbsd", "plan9", "js", ""} {
+		if got := machineUUIDFor(goos, ioreg, readFile); got != nil {
+			t.Errorf("machineUUIDFor(%q) = %q, want nil", goos, got)
 		}
+	}
+	if got := machineUUIDFor("darwin", ioreg, readFile); string(got) != "MAC-UUID" {
+		t.Errorf("darwin = %q, want MAC-UUID", got)
+	}
+	if got := machineUUIDFor("linux", ioreg, readFile); string(got) != "linux-machine-id" {
+		t.Errorf("linux = %q", got)
+	}
+}
+
+// RustDesk reaches get_uuid through the machine_uid crate, which reads
+// /var/lib/dbus/machine-id first and only falls back to /etc/machine-id. The
+// two differ on cloned VMs and in containers, and the wrong one yields a key
+// that cannot decrypt GUI-stored passwords.
+func TestMachineUUIDPrefersDbusMachineID(t *testing.T) {
+	var read []string
+	readFile := func(p string) ([]byte, error) {
+		read = append(read, p)
+		switch p {
+		case "/var/lib/dbus/machine-id":
+			return []byte("dbus-id\n"), nil
+		case "/etc/machine-id":
+			return []byte("etc-id\n"), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	got := machineUUIDFor("linux", nil, readFile)
+	if string(got) != "dbus-id" {
+		t.Fatalf("machineUUIDFor(linux) = %q, want %q (read order: %v)", got, "dbus-id", read)
+	}
+	if len(read) == 0 || read[0] != "/var/lib/dbus/machine-id" {
+		t.Fatalf("read order = %v, want /var/lib/dbus/machine-id first", read)
+	}
+}
+
+func TestMachineUUIDFallsBackToEtcMachineID(t *testing.T) {
+	readFile := func(p string) ([]byte, error) {
+		if p == "/etc/machine-id" {
+			return []byte("  etc-id  \n"), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	if got := machineUUIDFor("linux", nil, readFile); string(got) != "etc-id" {
+		t.Fatalf("got %q, want etc-id", got)
+	}
+
+	// An empty or whitespace-only file must not win over a later real one.
+	blank := func(p string) ([]byte, error) {
+		if p == "/var/lib/dbus/machine-id" {
+			return []byte("   \n"), nil
+		}
+		return []byte("etc-id"), nil
+	}
+	if got := machineUUIDFor("linux", nil, blank); string(got) != "etc-id" {
+		t.Fatalf("blank dbus file won: got %q, want etc-id", got)
+	}
+
+	missing := func(string) ([]byte, error) { return nil, os.ErrNotExist }
+	if got := machineUUIDFor("linux", nil, missing); got != nil {
+		t.Fatalf("got %q, want nil when no file exists", got)
+	}
+}
+
+func TestMachineUUIDDarwinIoregFailure(t *testing.T) {
+	failing := func() ([]byte, error) { return nil, os.ErrNotExist }
+	if got := machineUUIDFor("darwin", failing, os.ReadFile); got != nil {
+		t.Fatalf("got %q, want nil when ioreg fails", got)
+	}
+	// darwin must not read the linux machine-id files as a fallback.
+	noUUID := func() ([]byte, error) { return []byte("no uuid here\n"), nil }
+	if got := machineUUIDFor("darwin", noUUID, func(string) ([]byte, error) {
+		return []byte("linux-id"), nil
+	}); got != nil {
+		t.Fatalf("darwin fell back to a machine-id file: %q", got)
 	}
 }
 

@@ -670,28 +670,47 @@ func decryptH1Blob(blob string, machineID []byte) ([]byte, error) {
 // absolute path and only on the platform that provides it: a PATH lookup would
 // let any writable PATH entry choose the key.
 func machineUUID() []byte {
-	if runtime.GOOS == "darwin" {
-		if out, err := exec.Command(ioregPath, "-rd1", "-c", "IOPlatformExpertDevice").Output(); err == nil {
-			for _, line := range strings.Split(string(out), "\n") {
-				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, `"IOPlatformUUID"`) {
-					if idx := strings.Index(line, "="); idx >= 0 {
-						u := strings.TrimSpace(line[idx+1:])
-						u = strings.Trim(u, `"`)
-						if u != "" {
-							return []byte(u)
-						}
-					}
-				}
+	return machineUUIDFor(runtime.GOOS, runIoreg, os.ReadFile)
+}
+
+func runIoreg() ([]byte, error) {
+	return exec.Command(ioregPath, "-rd1", "-c", "IOPlatformExpertDevice").Output()
+}
+
+// linuxMachineIDPaths mirrors the machine_uid crate RustDesk depends on, which
+// reads the dbus file first and only falls back to /etc/machine-id. The two
+// differ on cloned VMs and in containers, and picking the wrong one yields a
+// key that cannot decrypt GUI-stored passwords.
+var linuxMachineIDPaths = []string{"/var/lib/dbus/machine-id", "/etc/machine-id"}
+
+func machineUUIDFor(goos string, ioreg func() ([]byte, error), readFile func(string) ([]byte, error)) []byte {
+	switch goos {
+	case "darwin":
+		out, err := ioreg()
+		if err != nil {
+			return nil
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, `"IOPlatformUUID"`) {
+				continue
+			}
+			idx := strings.Index(line, "=")
+			if idx < 0 {
+				continue
+			}
+			if u := strings.Trim(strings.TrimSpace(line[idx+1:]), `"`); u != "" {
+				return []byte(u)
 			}
 		}
-	}
-	if runtime.GOOS == "linux" {
-		for _, p := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
-			if id, err := os.ReadFile(p); err == nil {
-				if s := strings.TrimSpace(string(id)); s != "" {
-					return []byte(s)
-				}
+	case "linux":
+		for _, p := range linuxMachineIDPaths {
+			id, err := readFile(p)
+			if err != nil {
+				continue
+			}
+			if s := strings.TrimSpace(string(id)); s != "" {
+				return []byte(s)
 			}
 		}
 	}
