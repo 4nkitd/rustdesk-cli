@@ -38,7 +38,17 @@ func (c *Conn) capturePeerSecrets() [4]string {
 
 func (c *Conn) PeerText(text string) string {
 	secrets := c.capturePeerSecrets()
-	slices.SortFunc(secrets[:], func(a, b string) int { return len(b) - len(a) })
+	return sanitizePeerText(text, secrets[:]...)
+}
+
+// sanitizePeerText is PeerText for text that arrives before a Conn exists,
+// such as rendezvous and relay replies.
+func sanitizePeerText(text string, secrets ...string) string {
+	secrets = slices.Clone(secrets)
+	for i, secret := range secrets {
+		secrets[i] = peerTextWithoutControls(secret)
+	}
+	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
 	text = peerTextWithoutControls(text)
 	for _, secret := range secrets {
 		if secret != "" {

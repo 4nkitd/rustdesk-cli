@@ -242,7 +242,7 @@ func punch(server, peerID, key, token string, forceRelay bool, connType pb.ConnT
 					return res, nil
 				}
 				if ph.GetOtherFailure() != "" {
-					return res, errors.New(ph.GetOtherFailure())
+					return res, errors.New(sanitizePeerText(ph.GetOtherFailure(), token, key))
 				}
 				switch ph.GetFailure() {
 				case pb.PunchHoleResponse_ID_NOT_EXIST:
@@ -262,7 +262,7 @@ func punch(server, peerID, key, token string, forceRelay bool, connType pb.ConnT
 				res.signedIDPk = rr.GetPk()
 				res.uuid = rr.GetUuid()
 				if rr.GetRefuseReason() != "" {
-					return res, errors.New(rr.GetRefuseReason())
+					return res, errors.New(sanitizePeerText(rr.GetRefuseReason(), token, key))
 				}
 				return res, nil
 			case *pb.RendezvousMessage_KeyExchange:
@@ -325,7 +325,7 @@ func requestRelayViaRendezvous(server, peerID, relayServer, key, token string, s
 		}
 		if rr := msg.GetRelayResponse(); rr != nil {
 			if rr.GetRefuseReason() != "" {
-				return "", "", nil, errors.New(rr.GetRefuseReason())
+				return "", "", nil, errors.New(sanitizePeerText(rr.GetRefuseReason(), token, key))
 			}
 			return rr.GetRelayServer(), uuid, rr.GetPk(), nil
 		}

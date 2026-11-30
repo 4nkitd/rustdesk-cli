@@ -115,7 +115,7 @@ func PunchHole(
 				return peerAddr, pk, relayServer, natType, isLocal, nil
 			}
 			if phResp.GetOtherFailure() != "" {
-				return peerAddr, nil, "", pb.NatType_UNKNOWN_NAT, false, errors.New(phResp.GetOtherFailure())
+				return peerAddr, nil, "", pb.NatType_UNKNOWN_NAT, false, errors.New(sanitizePeerText(phResp.GetOtherFailure(), key))
 			}
 			return peerAddr, nil, "", pb.NatType_UNKNOWN_NAT, false, fmt.Errorf("punch hole failed: %v", phResp.GetFailure())
 		}
