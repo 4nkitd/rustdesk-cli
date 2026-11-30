@@ -93,33 +93,6 @@ func TestReceiveBoundsSilentPeer(t *testing.T) {
 	}
 }
 
-func TestReadAllFilesListBoundsSilentPeer(t *testing.T) {
-	withTransferIdleFloor(t, 500*time.Millisecond)
-	silent := make(chan struct{})
-	t.Cleanup(func() { close(silent) })
-	opts, _ := setupFileTestEnv(t, "1.4.1", func(sc *SecureConn) {
-		if _, err := readProtoMessage(sc); err != nil {
-			return
-		}
-		<-silent
-	})
-	opts.Timeout = 500 * time.Millisecond
-
-	result := make(chan error, 1)
-	go func() {
-		_, err := ReadAllFilesList(opts, "/remote")
-		result <- err
-	}()
-	select {
-	case err := <-result:
-		if err == nil {
-			t.Fatal("ReadAllFilesList succeeded against a peer that sent nothing")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("ReadAllFilesList never bounded a silent peer")
-	}
-}
-
 // A peer that stops reading must not block the download loop's keepalive
 // reply. net.Pipe has no buffering, so the reply blocks at once and only the
 // write deadline can end it; over TCP the socket buffers absorb it and the

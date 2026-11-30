@@ -258,25 +258,6 @@ func TestUploadContainmentPeerListLimits(t *testing.T) {
 	chunk := func(entries []*pb.FileEntry) []byte {
 		return uploadContainmentFrame(t, &pb.FileResponse{Union: &pb.FileResponse_Dir{Dir: &pb.FileDirectory{Entries: entries}}})
 	}
-	entries := make([]*pb.FileEntry, 4096)
-	for i := range entries {
-		entries[i] = &pb.FileEntry{Name: "x"}
-	}
-	var wire []byte
-	for remaining := maxTransferListEntries; remaining > 0; {
-		n := min(remaining, len(entries))
-		wire = append(wire, chunk(entries[:n])...)
-		remaining -= n
-	}
-	done := uploadContainmentFrame(t, &pb.FileResponse{Union: &pb.FileResponse_Done{Done: &pb.FileTransferDone{}}})
-	ft, _ := uploadContainmentSession(append(wire, done...))
-	if got, err := ft.readAllFilesList(); err != nil || len(got) != maxTransferListEntries {
-		t.Fatalf("valid chunks at aggregate boundary: entries=%d, error=%v", len(got), err)
-	}
-	ft, _ = uploadContainmentSession(append(wire, chunk(entries[:1])...))
-	if _, err := ft.readAllFilesList(); err == nil || !strings.Contains(err.Error(), "entry limit") {
-		t.Fatalf("accumulated peer chunks were not bounded: %v", err)
-	}
 	for _, name := range []string{strings.Repeat("x", maxTransferPathBytes+1), strings.Repeat("a/", maxTransferDepth) + "a", strings.Repeat("a\\", maxTransferDepth) + "a"} {
 		ft, _ := uploadContainmentSession(chunk([]*pb.FileEntry{{Name: name}}))
 		if _, err := ft.ReadDir("/remote"); err == nil {

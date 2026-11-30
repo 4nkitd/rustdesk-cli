@@ -866,48 +866,6 @@ func ListDir(opts DialOpts, remotePath string) ([]*pb.FileEntry, error) {
 	return dir.GetEntries(), nil
 }
 
-func ReadAllFilesList(opts DialOpts, remotePath string) ([]*pb.FileEntry, error) {
-	ft, err := NewFileTransfer(opts, remotePath)
-	if err != nil {
-		return nil, err
-	}
-	defer ft.Close()
-	id := ft.nextJobID()
-	if err := ft.sendAction(&pb.FileAction{
-		Union: &pb.FileAction_AllFiles{AllFiles: &pb.ReadAllFiles{Id: id, Path: remotePath}},
-	}); err != nil {
-		return nil, err
-	}
-	return ft.readAllFilesList()
-}
-
-func (ft *FileTransfer) readAllFilesList() ([]*pb.FileEntry, error) {
-	defer ft.conn.sc.SetReadDeadline(time.Time{})
-	var entries []*pb.FileEntry
-	var budget transferListBudget
-	for {
-		msg, err := ft.recvTransferMessage()
-		if err != nil {
-			return nil, err
-		}
-		fr := msg.GetFileResponse()
-		if fr == nil {
-			continue
-		}
-		switch u := fr.GetUnion().(type) {
-		case *pb.FileResponse_Dir:
-			if err := budget.addDirectory(u.Dir); err != nil {
-				return nil, err
-			}
-			entries = append(entries, u.Dir.GetEntries()...)
-		case *pb.FileResponse_Done:
-			return entries, nil
-		case *pb.FileResponse_Error:
-			return nil, errors.New(ft.conn.PeerText(u.Error.GetError()))
-		}
-	}
-}
-
 type sendProgressAdapter struct{ fn func(uint64, uint64) }
 
 func (a sendProgressAdapter) report(filesDone, filesTotal int, doneBytes, totalBytes int64) {
