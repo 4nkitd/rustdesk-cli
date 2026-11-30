@@ -220,8 +220,7 @@ func (c *Config) PasswordForPeer(id string) string {
 	return ""
 }
 
-// TagsFor returns a copy: callers hold the result across mutations, so the
-// stored slice must never be shared.
+// TagsFor returns a defensive copy so the stored slice is never shared.
 func (c *Config) TagsFor(id string) []string {
 	tags := c.Tags[id]
 	if len(tags) == 0 {
@@ -244,8 +243,11 @@ func (c *Config) AddTag(id, tag string) {
 }
 
 func (c *Config) RemoveTag(id, tag string) {
-	tags := c.Tags[id]
-	if len(tags) == 0 {
+	// An entry that exists but is empty, such as a hand-written `"id" = []`,
+	// must still be removable: it otherwise shows up forever as a device with
+	// no name and no tags.
+	tags, ok := c.Tags[id]
+	if !ok {
 		return
 	}
 	next := make([]string, 0, len(tags))

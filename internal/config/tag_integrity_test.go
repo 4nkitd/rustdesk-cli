@@ -147,6 +147,96 @@ func TestParseRejectsUnterminatedTagString(t *testing.T) {
 	}
 }
 
+// The writer always quotes, and README documents the quoted form, so malformed
+// arrays are rejected rather than silently salvaged into garbage tags.
+func TestParseRejectsMalformedTagArrays(t *testing.T) {
+	for _, body := range []string{
+		`["windows", prod]`,
+		`[windows]`,
+		`[1, 2]`,
+		`["a" "b"]`,
+		`[,"a"]`,
+		`["a",,"b"]`,
+		`["a"`,
+		`[`,
+		`["a`,
+		`["`,
+		`not-an-array`,
+	} {
+		c := newTestConfig()
+		err := c.parse([]byte("[tags]\n\"991122334\" = " + body + "\n"))
+		if err == nil {
+			t.Errorf("accepted malformed array %s -> %v", body, c.Tags)
+		}
+	}
+}
+
+func TestParseAcceptsWellFormedTagArrays(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want []string
+	}{
+		{`[]`, nil},
+		{`[ ]`, nil},
+		{"[\t]", nil},
+		{`["a"]`, []string{"a"}},
+		{`["a",]`, []string{"a"}},
+		{`[ "a" , "b" ]`, []string{"a", "b"}},
+		{`["a\"b"]`, []string{`a"b`}},
+		{`["a\\"]`, []string{`a\`}},
+		{`["a]b"]`, []string{"a]b"}},
+		{`["a#b,c"]`, []string{"a#b,c"}},
+		{`["a"] # it's a "comment"`, []string{"a"}},
+		{`["ünïcödé", "日本語"]`, []string{"ünïcödé", "日本語"}},
+	} {
+		c := newTestConfig()
+		if err := c.parse([]byte("[tags]\n\"991122334\" = " + tc.body + "\n")); err != nil {
+			t.Errorf("rejected %s: %v", tc.body, err)
+			continue
+		}
+		if got := c.Tags["991122334"]; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s -> %v, want %v", tc.body, got, tc.want)
+		}
+	}
+}
+
+// AddTag sorted the stored slice in place, which reorders any slice a caller
+// already holds whenever the append reuses the backing array.
+func TestAddTagDoesNotMutateHandedOutSlice(t *testing.T) {
+	c := newTestConfig()
+	c.Tags["p1"] = make([]string, 2, 8)
+	c.Tags["p1"][0] = "beta"
+	c.Tags["p1"][1] = "gamma"
+
+	held := c.Tags["p1"]
+	before := append([]string(nil), held...)
+
+	c.AddTag("p1", "alpha")
+
+	if !reflect.DeepEqual(held, before) {
+		t.Fatalf("previously held slice mutated: got %v, want %v", held, before)
+	}
+	if got, want := c.TagsFor("p1"), []string{"alpha", "beta", "gamma"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stored tags = %v, want %v", got, want)
+	}
+}
+
+// An entry that exists but is empty, which a hand-written `"id" = []` produces,
+// must still be removable: it otherwise lists forever as a nameless device.
+func TestRemoveTagDeletesExistingEmptyEntry(t *testing.T) {
+	c := newTestConfig()
+	if err := c.parse([]byte("[tags]\n\"991122334\" = []\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.Tags["991122334"]; !ok {
+		t.Skip("empty array no longer creates an entry")
+	}
+	c.RemoveTag("991122334", "anything")
+	if _, ok := c.Tags["991122334"]; ok {
+		t.Fatalf("empty tag entry survived removal: %v", c.Tags)
+	}
+}
+
 func sortStrings(s []string) {
 	for i := 1; i < len(s); i++ {
 		for j := i; j > 0 && s[j] < s[j-1]; j-- {
