@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -139,12 +140,28 @@ func detectRustDeskPeersDir() (string, error) {
 	return "", fmt.Errorf("no RustDesk peers directory found")
 }
 
+// RustDesk names the file of a peer whose ID contains <>:/\|?* "base64_" plus
+// the padded standard base64 of the ID, and decodes it the same way when it
+// lists peers; an undecodable name yields an empty ID, which import skips.
+// (PeerConfig::path and PeerConfig::peers in hbb_common config.rs.)
+func decodeRustDeskPeerID(name string) string {
+	encoded, ok := strings.CutPrefix(name, "base64_")
+	if !ok || encoded == "" {
+		return name
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return ""
+	}
+	return strings.ToValidUTF8(string(decoded), "\uFFFD")
+}
+
 func parsePeerFile(path string) (id, password, name string, info map[string]string, err error) {
 	filename := filepath.Base(path)
 	if !strings.HasSuffix(filename, ".toml") {
 		return "", "", "", nil, fmt.Errorf("not a toml file")
 	}
-	id = strings.TrimSuffix(filename, ".toml")
+	id = decodeRustDeskPeerID(strings.TrimSuffix(filename, ".toml"))
 
 	data, err := os.ReadFile(path)
 	if err != nil {
