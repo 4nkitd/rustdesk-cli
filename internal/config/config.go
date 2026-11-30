@@ -220,8 +220,14 @@ func (c *Config) PasswordForPeer(id string) string {
 	return ""
 }
 
+// TagsFor returns a copy: callers hold the result across mutations, so the
+// stored slice must never be shared.
 func (c *Config) TagsFor(id string) []string {
-	return c.Tags[id]
+	tags := c.Tags[id]
+	if len(tags) == 0 {
+		return nil
+	}
+	return append([]string(nil), tags...)
 }
 
 func (c *Config) AddTag(id, tag string) {
@@ -230,23 +236,29 @@ func (c *Config) AddTag(id, tag string) {
 			return
 		}
 	}
-	c.Tags[id] = append(c.Tags[id], tag)
-	sort.Strings(c.Tags[id])
+	next := make([]string, 0, len(c.Tags[id])+1)
+	next = append(next, c.Tags[id]...)
+	next = append(next, tag)
+	sort.Strings(next)
+	c.Tags[id] = next
 }
 
 func (c *Config) RemoveTag(id, tag string) {
 	tags := c.Tags[id]
-	out := tags[:0]
+	if len(tags) == 0 {
+		return
+	}
+	next := make([]string, 0, len(tags))
 	for _, t := range tags {
 		if t != tag {
-			out = append(out, t)
+			next = append(next, t)
 		}
 	}
-	if len(out) == 0 {
+	if len(next) == 0 {
 		delete(c.Tags, id)
 		return
 	}
-	c.Tags[id] = out
+	c.Tags[id] = next
 }
 
 func (c *Config) SetPeersPassword(id, pw string) {
@@ -344,32 +356,51 @@ func parseString(value string) string {
 	return s
 }
 
+// parseStringArray scans a single-line array of quoted strings. Splitting on
+// "," or truncating at "#" is wrong: both are legal inside a quoted value and
+// the writer emits them unescaped.
 func parseStringArray(value string) ([]string, error) {
 	value = strings.TrimSpace(value)
 	if !strings.HasPrefix(value, "[") {
 		return nil, fmt.Errorf("expected array, got %q", value)
 	}
-	end := strings.LastIndex(value, "]")
-	if end < 0 {
-		return nil, fmt.Errorf("unclosed array %q", value)
-	}
-	inner := value[1:end]
-	if idx := strings.Index(inner, "#"); idx >= 0 {
-		inner = inner[:idx]
-	}
 	var out []string
-	for _, part := range strings.Split(inner, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
+	wantValue := true
+	for i := 1; ; {
+		for i < len(value) && (value[i] == ' ' || value[i] == '\t') {
+			i++
 		}
-		s, err := unquote(part)
-		if err != nil {
-			return nil, err
+		if i >= len(value) {
+			return nil, fmt.Errorf("unclosed array %q", value)
 		}
-		out = append(out, s)
+		switch value[i] {
+		case ']':
+			return out, nil
+		case ',':
+			if wantValue {
+				return nil, fmt.Errorf("unexpected %q in array %q", ",", value)
+			}
+			wantValue = true
+			i++
+		case '"':
+			if !wantValue {
+				return nil, fmt.Errorf("missing %q between array values in %q", ",", value)
+			}
+			end := findClosingQuote(value[i:])
+			if end < 0 {
+				return nil, fmt.Errorf("unterminated string in array %q", value)
+			}
+			s, err := unquote(value[i : i+end+1])
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, s)
+			i += end + 1
+			wantValue = false
+		default:
+			return nil, fmt.Errorf("unquoted value in array %q", value)
+		}
 	}
-	return out, nil
 }
 
 func findClosingQuote(s string) int {
