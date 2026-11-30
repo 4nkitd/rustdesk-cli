@@ -60,8 +60,7 @@ func runDevices(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 		return nil
 	}
-	printDevices(cmd, devs)
-	return nil
+	return printDevices(cmd, devs)
 }
 
 func runDevicesSearch(cmd *cobra.Command, args []string) error {
@@ -74,8 +73,7 @@ func runDevicesSearch(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 		return nil
 	}
-	printDevices(cmd, devs)
-	return nil
+	return printDevices(cmd, devs)
 }
 
 func listDevices(cmd *cobra.Command, query, tagFilter string, onlineOnly bool) ([]hbb.Device, error) {
@@ -166,7 +164,7 @@ func hasTagString(tags []string, tag string) bool {
 	return false
 }
 
-func printDevices(cmd *cobra.Command, devs []hbb.Device) {
+func printDevices(cmd *cobra.Command, devs []hbb.Device) error {
 	out := cmd.OutOrStdout()
 	if isJSONFlag(cmd) {
 		result := devicesJSON{Version: 1, Devices: make([]deviceJSON, 0, len(devs))}
@@ -185,8 +183,7 @@ func printDevices(cmd *cobra.Command, devs []hbb.Device) {
 				Source:   d.Source,
 			})
 		}
-		json.NewEncoder(out).Encode(result)
-		return
+		return json.NewEncoder(out).Encode(result)
 	}
 
 	rows := [][]string{{"ID", "NAME", "TAGS", "ONLINE", "PLATFORM", "LAST_SEEN"}}
@@ -197,13 +194,13 @@ func printDevices(cmd *cobra.Command, devs []hbb.Device) {
 		}
 		rows = append(rows, []string{d.ID, d.Name, strings.Join(d.Tags, ","), online, d.Platform, d.LastSeen})
 	}
-	fprintAligned(out, rows)
+	return fprintAligned(out, rows)
 }
 
 // fprintAligned pads columns by rune count rather than byte length, so names
 // and tags outside ASCII do not shift the table. Runes wider than one cell,
 // such as CJK, still occupy more columns than they are credited with.
-func fprintAligned(w io.Writer, rows [][]string) {
+func fprintAligned(w io.Writer, rows [][]string) error {
 	columns := 0
 	for _, r := range rows {
 		if len(r) > columns {
@@ -211,7 +208,7 @@ func fprintAligned(w io.Writer, rows [][]string) {
 		}
 	}
 	if columns == 0 {
-		return
+		return nil
 	}
 	widths := make([]int, columns)
 	for _, r := range rows {
@@ -236,5 +233,6 @@ func fprintAligned(w io.Writer, rows [][]string) {
 		}
 		b.WriteByte('\n')
 	}
-	io.WriteString(w, b.String())
+	_, err := io.WriteString(w, b.String())
+	return err
 }

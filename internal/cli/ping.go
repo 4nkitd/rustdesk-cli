@@ -48,16 +48,24 @@ func runPing(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	if isJSONFlag(cmd) {
-		json.NewEncoder(os.Stdout).Encode(pingJSON{Version: 1, ID: peerID, Online: online, LatencyMs: latency.Milliseconds()})
-	} else if online {
-		fmt.Printf("online (%s)\n", latency.Round(time.Millisecond))
-	} else {
-		fmt.Printf("offline (%s)\n", latency.Round(time.Millisecond))
+	if err := writePing(cmd, peerID, online, latency); err != nil {
+		return err
 	}
-
 	if !online {
 		os.Exit(1)
 	}
 	return nil
+}
+
+func writePing(cmd *cobra.Command, peerID string, online bool, latency time.Duration) error {
+	out := cmd.OutOrStdout()
+	if isJSONFlag(cmd) {
+		return json.NewEncoder(out).Encode(pingJSON{Version: 1, ID: peerID, Online: online, LatencyMs: latency.Milliseconds()})
+	}
+	state := "offline"
+	if online {
+		state = "online"
+	}
+	_, err := fmt.Fprintf(out, "%s (%s)\n", state, latency.Round(time.Millisecond))
+	return err
 }

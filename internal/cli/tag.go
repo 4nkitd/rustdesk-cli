@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -127,11 +128,10 @@ func runTagLs(cmd *cobra.Command, args []string) error {
 	if len(args) == 1 {
 		tags := sortedCopy(src.Tags(id))
 		if isJSONFlag(cmd) {
-			printJSONTags(map[string][]string{id: tags})
-			return nil
+			return printJSONTags(cmd.OutOrStdout(), map[string][]string{id: tags})
 		}
-		fmt.Println(strings.Join(tags, ","))
-		return nil
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), strings.Join(tags, ","))
+		return err
 	}
 	devs, err := src.List()
 	if err != nil {
@@ -147,18 +147,19 @@ func runTagLs(cmd *cobra.Command, args []string) error {
 		}
 	}
 	if isJSONFlag(cmd) {
-		printJSONTags(all)
-		return nil
+		return printJSONTags(cmd.OutOrStdout(), all)
 	}
 	ids := make([]string, 0, len(all))
 	for id := range all {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	var b strings.Builder
 	for _, id := range ids {
-		fmt.Printf("%s: %s\n", id, strings.Join(all[id], ","))
+		fmt.Fprintf(&b, "%s: %s\n", id, strings.Join(all[id], ","))
 	}
-	return nil
+	_, err = io.WriteString(cmd.OutOrStdout(), b.String())
+	return err
 }
 
 func newTagSource() (hbb.DeviceSource, error) {
@@ -193,11 +194,11 @@ type tagsJSON struct {
 	Tags    map[string][]string `json:"tags"`
 }
 
-func printJSONTags(tags map[string][]string) {
+func printJSONTags(w io.Writer, tags map[string][]string) error {
 	for id, t := range tags {
 		if t == nil {
 			tags[id] = []string{}
 		}
 	}
-	json.NewEncoder(os.Stdout).Encode(tagsJSON{Version: 1, Tags: tags})
+	return json.NewEncoder(w).Encode(tagsJSON{Version: 1, Tags: tags})
 }
