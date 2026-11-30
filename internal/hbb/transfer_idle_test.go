@@ -1,6 +1,7 @@
 package hbb
 
 import (
+	"net"
 	"path/filepath"
 	"testing"
 	"time"
@@ -66,39 +67,30 @@ func TestReadAllFilesListBoundsSilentPeer(t *testing.T) {
 	}
 }
 
-// A peer that stops reading must not block the download loop's keepalive reply.
+// A peer that stops reading must not block the download loop's keepalive
+// reply. net.Pipe has no buffering, so the reply blocks at once and only the
+// write deadline can end it; over TCP the socket buffers absorb it and the
+// read deadline would end the test instead, proving nothing about the write.
 func TestReceiveBoundsUnreadKeepaliveReply(t *testing.T) {
-	stalled := make(chan struct{})
-	t.Cleanup(func() { close(stalled) })
-	opts, _ := setupFileTestEnv(t, "1.4.1", func(sc *SecureConn) {
+	client, peer := net.Pipe()
+	t.Cleanup(func() { client.Close(); peer.Close() })
+	ft := &FileTransfer{conn: &Conn{sc: NewSecureConn(client), opts: DialOpts{Timeout: 300 * time.Millisecond}}, nextID: 1}
+	go func() {
+		sc := NewSecureConn(peer)
 		if _, err := readProtoMessage(sc); err != nil {
 			return
 		}
-		for i := 0; i < 4096; i++ {
-			if err := writeProtoMessage(sc, &pb.Message{Union: &pb.Message_TestDelay{
-				TestDelay: &pb.TestDelay{Time: int64(i)},
-			}}); err != nil {
-				return
-			}
-		}
-		<-stalled
-	})
-	opts.Timeout = 500 * time.Millisecond
-
-	ft, err := NewFileTransfer(opts, "/remote")
-	if err != nil {
-		t.Fatalf("NewFileTransfer: %v", err)
-	}
-	defer ft.Close()
+		_ = writeProtoMessage(sc, &pb.Message{Union: &pb.Message_TestDelay{TestDelay: &pb.TestDelay{Time: 1}}})
+	}()
 
 	result := make(chan error, 1)
 	go func() { result <- ft.Receive("/remote/file", filepath.Join(t.TempDir(), "file"), nil) }()
 	select {
 	case err := <-result:
 		if err == nil {
-			t.Fatal("Receive succeeded against a peer that only sent keepalives")
+			t.Fatal("Receive succeeded against a peer that stopped reading")
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("Receive never bounded a peer that stopped reading keepalive replies")
+		t.Fatal("Receive never bounded a keepalive reply the peer would not read")
 	}
 }
