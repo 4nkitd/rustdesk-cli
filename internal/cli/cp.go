@@ -128,6 +128,11 @@ func isRemotePath(p string) bool {
 
 func progressSpinner(pct int) string {
 	const barLen = 20
+	if pct < 0 {
+		pct = 0
+	} else if pct > 100 {
+		pct = 100
+	}
 	filled := pct * barLen / 100
 	return "[" + strings.Repeat("=", filled) + strings.Repeat(" ", barLen-filled) + "]"
 }
