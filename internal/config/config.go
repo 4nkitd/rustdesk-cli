@@ -330,13 +330,14 @@ func parseLocalAccessToken(path string) string {
 		if !inOptions {
 			continue
 		}
-		if strings.HasPrefix(line, "access_token") {
-			eq := strings.Index(line, "=")
-			if eq >= 0 {
-				v := strings.TrimSpace(line[eq+1:])
-				return strings.Trim(v, "'\"")
-			}
+		// The desktop app's [options] table is an open key space, so the key
+		// has to match exactly: a prefix match lets a neighbour such as
+		// access_token_expiry answer with a value used as a bearer token.
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(key) != "access_token" {
+			continue
 		}
+		return strings.Trim(strings.TrimSpace(value), "'\"")
 	}
 	return ""
 }
