@@ -6,11 +6,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/4nkitd/rustdesk-cli/release.yml?label=release%20builds)](https://github.com/4nkitd/rustdesk-cli/actions)
 [![Stars](https://img.shields.io/github/stars/4nkitd/rustdesk-cli?style=social)](https://github.com/4nkitd/rustdesk-cli)
 
-A pure-Go CLI that speaks the RustDesk wire protocol directly, without the official GUI or binary. Connect to RustDesk peers by ID, name, or tag for file transfers, TCP tunnels, and remote shells. Listing commands offer tables and JSON; shell and tunnel commands carry stream output. Availability depends on the peer's version, permissions, and server configuration.
-
-This README describes the published [v0.2.0 release](https://github.com/4nkitd/rustdesk-cli/releases/tag/v0.2.0), also available through Homebrew. The new commands pass local mock tests, but real-peer compatibility remains unverified; see [verification status](#verification-status).
-
-> ⚠️ **Not the botnet.** In early 2026 a Go-based botnet ("Go Client", ~2M IPs) was reported scanning and brute-forcing RustDesk endpoints (rustdesk/rustdesk#14167). rdcli is unrelated to it: this is auditable open-source software that **only ever connects to machine refs you explicitly provide** — it has no scanning, no ID enumeration, and no brute-force mode. Never accept connections from clients you don't recognize, and use strong peer passwords.
+A CLI that speaks the RustDesk wire protocol directly, without the official GUI or binary. Connect to RustDesk peers by ID, name, or tag for file transfers, TCP tunnels, and remote shells. Listing commands offer tables and JSON; shell and tunnel commands carry stream output. Availability depends on the peer's version, permissions, and server configuration.
 
 ![rdcli demo](docs/demo.svg)
 
@@ -20,10 +16,6 @@ rdcli -c home-pc cp -d up --overwrite ./backup.tar.gz C:/Users/jane/Desktop/
 rdcli -c linux-box sh "uname -a"
 rdcli -c home-pc tunnel -L 3389:localhost:3389
 ```
-
-## Why
-
-RustDesk's public server now requires login, and the desktop GUI is the only official client. `rdcli` speaks the protocol itself: it reuses your existing RustDesk login (including the desktop app's remembered credentials), punches through NAT via hbbs, relays via hbbr, and authenticates to the controlled peer — all from a terminal.
 
 ## Use cases
 
@@ -42,20 +34,7 @@ brew tap 4nkitd/tap
 brew install 4nkitd/tap/rustdesk-cli
 ```
 
-The tap is hosted at [4nkitd/homebrew-tap](https://github.com/4nkitd/homebrew-tap). Its formula installs v0.2.0 and bundled license notices. Upgrade, `brew test`, installed version/help and checksum checks passed on macOS arm64. Existing users can run `brew update` followed by `brew upgrade 4nkitd/tap/rustdesk-cli`.
-
-### Prebuilt binaries
-
-Grab the right `rdcli-<os>-<arch>` asset from [Releases](https://github.com/4nkitd/rustdesk-cli/releases), then:
-
-```sh
-chmod +x rdcli-linux-amd64
-sudo mv rdcli-linux-amd64 /usr/local/bin/rdcli
-```
-
-### From source
-
-v0.2.0 repairs the module path and includes the previously ignored CLI entrypoint. Public installation and startup checks passed with both `@v0.2.0` and `@latest` on macOS arm64. The older v0.1.0 tag cannot be installed using this path.
+### OR `go install`
 
 ```sh
 go install github.com/4nkitd/rustdesk-cli/cmd/rdcli@latest
