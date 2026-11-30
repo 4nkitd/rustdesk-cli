@@ -45,7 +45,7 @@ func TestResolveRefRejectionsAreUsageErrors(t *testing.T) {
 // Tags that ResolveRef can never match are write-only: they cannot select a
 // machine, and they still occupy the stored list and every listing.
 func TestTagAddRejectsUnusableTags(t *testing.T) {
-	for _, tag := range []string{"", " ", "\t", "\n", "  \t "} {
+	for _, tag := range []string{"", " ", "\t", "\n", "  \t ", "a\tb", "x\x1b[2J", "del\x7f", "c1\u0085"} {
 		if err := validateTag(tag); err == nil {
 			t.Errorf("accepted unusable tag %q", tag)
 		} else {

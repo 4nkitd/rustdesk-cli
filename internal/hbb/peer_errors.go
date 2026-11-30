@@ -84,8 +84,14 @@ func peerReason(text string, secrets ...string) error {
 	return errors.New(text)
 }
 
-// PrintableText strips control characters from remote-supplied text before it
-// is shown in a terminal, the same way PeerText does.
+// PrintableText makes remote-supplied text safe for a terminal table by
+// replacing each control character with U+FFFD. Deleting them, as PeerText
+// does for messages, would make different names print the same.
 func PrintableText(text string) string {
-	return peerTextWithoutControls(text)
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return unicode.ReplacementChar
+		}
+		return r
+	}, text)
 }

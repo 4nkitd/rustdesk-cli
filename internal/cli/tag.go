@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/4nkitd/rustdesk-cli/internal/config"
 	"github.com/4nkitd/rustdesk-cli/internal/hbb"
@@ -109,7 +110,7 @@ func runTagRm(cmd *cobra.Command, args []string) error {
 	// spelling instead of implying the tag is gone.
 	for _, stored := range src.Tags(id) {
 		if strings.EqualFold(stored, tag) {
-			fmt.Fprintf(out, "no tag %q on %s; it has %q\n", tag, id, hbb.PrintableText(stored))
+			fmt.Fprintf(out, "no tag %q on %s; it has %q\n", tag, id, stored)
 			return nil
 		}
 	}
@@ -192,6 +193,9 @@ func runTagLs(cmd *cobra.Command, args []string) error {
 func validateTag(tag string) error {
 	if strings.TrimSpace(tag) == "" {
 		return usageErrorf("tag must not be empty or whitespace only")
+	}
+	if strings.IndexFunc(tag, unicode.IsControl) >= 0 {
+		return usageErrorf("tag must not contain control characters")
 	}
 	return nil
 }
