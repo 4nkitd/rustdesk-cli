@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -59,27 +61,30 @@ func runDiagnostics(cmd *cobra.Command, args []string) error {
 func writeDiagnostics(cmd *cobra.Command, result hbb.Diagnostics) error {
 	if isJSONFlag(cmd) {
 		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
-			return err
+			return fmt.Errorf("%s: %w", cmd.Name(), err)
 		}
 	} else {
-		out := cmd.OutOrStdout()
+		var out strings.Builder
 		status := "failed"
 		if result.OK {
 			status = "ok"
 		}
-		fmt.Fprintf(out, "%s (%s, %dms)\n", status, result.Stage, result.ElapsedMS)
-		fmt.Fprintf(out, "transport: %s\nsecured: %s\n", result.Transport, diagnosticBool(result.Secured))
+		fmt.Fprintf(&out, "%s (%s, %dms)\n", status, result.Stage, result.ElapsedMS)
+		fmt.Fprintf(&out, "transport: %s\nsecured: %s\n", result.Transport, diagnosticBool(result.Secured))
 		if pi := result.Peer; pi != nil {
-			fmt.Fprintf(out, "version: %s\nplatform: %s\nhostname: %s\n", diagnosticString(pi.Version), diagnosticString(pi.Platform), diagnosticString(pi.Hostname))
+			fmt.Fprintf(&out, "version: %s\nplatform: %s\nhostname: %s\n", diagnosticString(pi.Version), diagnosticString(pi.Platform), diagnosticString(pi.Hostname))
 		}
 		for _, name := range sortedDiagnosticKeys(result.Capabilities) {
-			fmt.Fprintf(out, "capability %s: %s\n", name, result.Capabilities[name])
+			fmt.Fprintf(&out, "capability %s: %s\n", name, result.Capabilities[name])
 		}
 		for _, name := range sortedDiagnosticKeys(result.Permissions) {
-			fmt.Fprintf(out, "observed permission %s: %s\n", name, diagnosticBool(result.Permissions[name]))
+			fmt.Fprintf(&out, "observed permission %s: %s\n", name, diagnosticBool(result.Permissions[name]))
 		}
 		if result.Error != nil {
-			fmt.Fprintf(out, "error: %s (%s)\n", result.Error.Message, result.Error.Code)
+			fmt.Fprintf(&out, "error: %s (%s)\n", result.Error.Message, result.Error.Code)
+		}
+		if _, err := io.WriteString(cmd.OutOrStdout(), out.String()); err != nil {
+			return fmt.Errorf("%s: %w", cmd.Name(), err)
 		}
 	}
 	if result.Error != nil {

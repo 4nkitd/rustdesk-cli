@@ -84,7 +84,10 @@ func runLs(cmd *cobra.Command, args []string) error {
 	for _, e := range entries {
 		rows = append(rows, []string{e.GetName(), lsTypeName(e.GetEntryType()), humanSize(e.GetSize()), humanTime(e.GetModifiedTime())})
 	}
-	return fprintAligned(cmd.OutOrStdout(), rows)
+	if err := fprintAligned(cmd.OutOrStdout(), rows); err != nil {
+		return fmt.Errorf("ls: %w", err)
+	}
+	return nil
 }
 
 func lsTypeName(t pb.FileType) string {

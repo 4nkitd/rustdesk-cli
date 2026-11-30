@@ -125,13 +125,19 @@ func runTagLs(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 		return nil
 	}
+	wrote := func(err error) error {
+		if err != nil {
+			return fmt.Errorf("tag ls: %w", err)
+		}
+		return nil
+	}
 	if len(args) == 1 {
 		tags := sortedCopy(src.Tags(id))
 		if isJSONFlag(cmd) {
-			return printJSONTags(cmd.OutOrStdout(), map[string][]string{id: tags})
+			return wrote(printJSONTags(cmd.OutOrStdout(), map[string][]string{id: tags}))
 		}
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), hbb.PrintableText(strings.Join(tags, ",")))
-		return err
+		return wrote(err)
 	}
 	devs, err := src.List()
 	if err != nil {
@@ -147,7 +153,7 @@ func runTagLs(cmd *cobra.Command, args []string) error {
 		}
 	}
 	if isJSONFlag(cmd) {
-		return printJSONTags(cmd.OutOrStdout(), all)
+		return wrote(printJSONTags(cmd.OutOrStdout(), all))
 	}
 	ids := make([]string, 0, len(all))
 	for id := range all {
@@ -158,8 +164,11 @@ func runTagLs(cmd *cobra.Command, args []string) error {
 	for _, id := range ids {
 		fmt.Fprintf(&b, "%s: %s\n", hbb.PrintableText(id), hbb.PrintableText(strings.Join(all[id], ",")))
 	}
+	if b.Len() == 0 {
+		return nil
+	}
 	_, err = io.WriteString(cmd.OutOrStdout(), b.String())
-	return err
+	return wrote(err)
 }
 
 // A tag that ResolveRef can never match is write-only: it selects nothing and

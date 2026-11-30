@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/4nkitd/rustdesk-cli/internal/config"
+	"github.com/4nkitd/rustdesk-cli/internal/hbb"
 )
 
 type failingWriter struct{}
@@ -90,5 +91,69 @@ func TestPingReportsLostOutput(t *testing.T) {
 func TestAlignedTableReportsLostOutput(t *testing.T) {
 	if err := fprintAligned(failingWriter{}, [][]string{{"NAME"}, {"a"}}); err == nil {
 		t.Fatal("table was lost but no error was returned")
+	}
+}
+
+// info and doctor print their whole report in text mode too; losing it is a
+// failure, the same as for the JSON form.
+func TestDiagnosticsTextReportsLostOutput(t *testing.T) {
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("json", false, "")
+	cmd.SetOut(failingWriter{})
+	if err := writeDiagnostics(cmd, hbb.Diagnostics{Version: 1, OK: true, Stage: "complete", Transport: "relay"}); err == nil {
+		t.Fatal("diagnostic report was lost but no error was returned")
+	}
+}
+
+// With nothing to list there is nothing to lose, so a broken stdout must not
+// turn an empty listing into a failure.
+func TestEmptyTagListingWritesNothing(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("RDC_CONFIG", filepath.Join(dir, "config.toml"))
+	t.Setenv("HOME", dir)
+	root := NewRootCmd()
+	root.SetOut(failingWriter{})
+	root.SetErr(io.Discard)
+	root.SetArgs([]string{"tag", "ls"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("empty tag listing failed: %v", err)
+	}
+}
+
+// Every other failure of these commands names the command; a write failure
+// should too, so the operator can tell which step of a script failed.
+func TestLostOutputErrorsNameTheCommand(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("RDC_CONFIG", filepath.Join(dir, "config.toml"))
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.AddTag("123456789", "prod")
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args   []string
+		prefix string
+	}{
+		{[]string{"tag", "ls"}, "tag ls: "},
+		{[]string{"tag", "ls", "123456789"}, "tag ls: "},
+	} {
+		root := NewRootCmd()
+		root.SetOut(failingWriter{})
+		root.SetErr(io.Discard)
+		root.SetArgs(tc.args)
+		if err := root.Execute(); err == nil || !strings.HasPrefix(err.Error(), tc.prefix) {
+			t.Errorf("%v: error = %v, want prefix %q", tc.args, err, tc.prefix)
+		}
+	}
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("json", false, "")
+	cmd.SetOut(failingWriter{})
+	if err := writePing(cmd, "123456789", true, time.Millisecond); err == nil || !strings.HasPrefix(err.Error(), "ping: ") {
+		t.Errorf("ping: error = %v, want prefix %q", err, "ping: ")
 	}
 }

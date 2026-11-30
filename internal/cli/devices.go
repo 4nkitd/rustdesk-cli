@@ -60,7 +60,10 @@ func runDevices(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 		return nil
 	}
-	return printDevices(cmd, devs)
+	if err := printDevices(cmd, devs); err != nil {
+		return fmt.Errorf("devices: %w", err)
+	}
+	return nil
 }
 
 func runDevicesSearch(cmd *cobra.Command, args []string) error {
@@ -73,7 +76,10 @@ func runDevicesSearch(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 		return nil
 	}
-	return printDevices(cmd, devs)
+	if err := printDevices(cmd, devs); err != nil {
+		return fmt.Errorf("devices search: %w", err)
+	}
+	return nil
 }
 
 func listDevices(cmd *cobra.Command, query, tagFilter string, onlineOnly bool) ([]hbb.Device, error) {
