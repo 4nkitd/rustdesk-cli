@@ -3,8 +3,10 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/4nkitd/rustdesk-cli/internal/config"
 	"github.com/4nkitd/rustdesk-cli/internal/hbb"
@@ -163,14 +165,15 @@ func hasTagString(tags []string, tag string) bool {
 }
 
 func printDevices(cmd *cobra.Command, devs []hbb.Device) {
+	out := cmd.OutOrStdout()
 	if isJSONFlag(cmd) {
-		out := devicesJSON{Version: 1, Devices: make([]deviceJSON, 0, len(devs))}
+		result := devicesJSON{Version: 1, Devices: make([]deviceJSON, 0, len(devs))}
 		for _, d := range devs {
 			tags := d.Tags
 			if tags == nil {
 				tags = []string{}
 			}
-			out.Devices = append(out.Devices, deviceJSON{
+			result.Devices = append(result.Devices, deviceJSON{
 				ID:       d.ID,
 				Name:     d.Name,
 				Tags:     tags,
@@ -180,7 +183,7 @@ func printDevices(cmd *cobra.Command, devs []hbb.Device) {
 				Source:   d.Source,
 			})
 		}
-		json.NewEncoder(os.Stdout).Encode(out)
+		json.NewEncoder(out).Encode(result)
 		return
 	}
 
@@ -192,29 +195,44 @@ func printDevices(cmd *cobra.Command, devs []hbb.Device) {
 		}
 		rows = append(rows, []string{d.ID, d.Name, strings.Join(d.Tags, ","), online, d.Platform, d.LastSeen})
 	}
-	printAligned(rows)
+	fprintAligned(out, rows)
 }
 
-func printAligned(rows [][]string) {
-	if len(rows) == 0 {
+// fprintAligned pads columns by rune count rather than byte length, so names
+// and tags outside ASCII do not shift the table. Runes wider than one cell,
+// such as CJK, still occupy more columns than they are credited with.
+func fprintAligned(w io.Writer, rows [][]string) {
+	columns := 0
+	for _, r := range rows {
+		if len(r) > columns {
+			columns = len(r)
+		}
+	}
+	if columns == 0 {
 		return
 	}
-	widths := make([]int, len(rows[0]))
+	widths := make([]int, columns)
 	for _, r := range rows {
 		for i, c := range r {
-			if len(c) > widths[i] {
-				widths[i] = len(c)
+			if n := utf8.RuneCountInString(c); n > widths[i] {
+				widths[i] = n
 			}
 		}
 	}
+	var b strings.Builder
 	for _, r := range rows {
 		for i, c := range r {
 			if i > 0 {
-				fmt.Print("  ")
+				b.WriteString("  ")
 			}
-			fmt.Print(c)
-			fmt.Print(strings.Repeat(" ", widths[i]-len(c)))
+			b.WriteString(c)
+			// The final cell of a row is never padded: trailing spaces are
+			// invisible noise for grep, diff and copy-paste.
+			if i < len(r)-1 {
+				b.WriteString(strings.Repeat(" ", widths[i]-utf8.RuneCountInString(c)))
+			}
 		}
-		fmt.Println()
+		b.WriteByte('\n')
 	}
+	io.WriteString(w, b.String())
 }

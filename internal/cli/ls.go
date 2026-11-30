@@ -84,7 +84,7 @@ func runLs(cmd *cobra.Command, args []string) error {
 	for _, e := range entries {
 		rows = append(rows, []string{e.GetName(), lsTypeName(e.GetEntryType()), humanSize(e.GetSize()), humanTime(e.GetModifiedTime())})
 	}
-	printAligned(rows)
+	fprintAligned(cmd.OutOrStdout(), rows)
 	return nil
 }
 
