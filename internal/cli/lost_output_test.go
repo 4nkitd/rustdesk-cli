@@ -12,6 +12,7 @@ import (
 
 	"github.com/4nkitd/rustdesk-cli/internal/config"
 	"github.com/4nkitd/rustdesk-cli/internal/hbb"
+	pb "github.com/4nkitd/rustdesk-cli/internal/hbb/proto"
 )
 
 type failingWriter struct{}
@@ -155,5 +156,57 @@ func TestLostOutputErrorsNameTheCommand(t *testing.T) {
 	cmd.SetOut(failingWriter{})
 	if err := writePing(cmd, "123456789", true, time.Millisecond); err == nil || !strings.HasPrefix(err.Error(), "ping: ") {
 		t.Errorf("ping: error = %v, want prefix %q", err, "ping: ")
+	}
+}
+
+// When the report cannot be written and the probe also failed, the probe's
+// failure is the result: it must still reach stderr and keep its exit status.
+// Returning only the write error turned an unresolvable target (exit 2) into
+// exit 1 with no word about the target.
+func TestDiagnosticsLostOutputKeepsTheFailure(t *testing.T) {
+	de := &hbb.DiagnosticError{Stage: "connect", Code: "timeout", Message: "peer did not answer"}
+	for _, json := range []bool{false, true} {
+		cmd := &cobra.Command{Use: "doctor"}
+		cmd.Flags().Bool("json", json, "")
+		cmd.SetOut(failingWriter{})
+		err := writeDiagnostics(cmd, hbb.Diagnostics{Version: 1, Stage: de.Stage, Transport: "relay", Error: de})
+		var got *hbb.DiagnosticError
+		if !errors.As(err, &got) || got != de {
+			t.Errorf("json=%v: error %v does not carry the probe failure", json, err)
+		}
+		if err == nil || !strings.Contains(err.Error(), "peer did not answer") || !strings.Contains(err.Error(), "doctor") || !strings.Contains(err.Error(), "no space left on device") {
+			t.Errorf("json=%v: error = %v, want the failure, the command and the write error", json, err)
+		}
+	}
+	for _, args := range [][]string{
+		{"info", "no-such-machine-reference"},
+		{"doctor", "--json", "no-such-machine-reference"},
+		{"-c", "123456789", "info", "extra"},
+	} {
+		dir := t.TempDir()
+		t.Setenv("RDC_CONFIG", filepath.Join(dir, "config.toml"))
+		t.Setenv("HOME", dir)
+		t.Setenv("XDG_CONFIG_HOME", dir)
+		root := NewRootCmd()
+		root.SetOut(failingWriter{})
+		root.SetErr(io.Discard)
+		root.SetArgs(args)
+		err := root.Execute()
+		var usage *UsageError
+		if !errors.As(err, &usage) || !strings.Contains(err.Error(), "could not resolve one peer target") || !strings.Contains(err.Error(), "no space left on device") {
+			t.Errorf("%v: error = %v (%T), want a usage error naming the target and the write failure", args, err, err)
+		}
+	}
+}
+
+func TestLsReportsLostOutput(t *testing.T) {
+	dir := &pb.FileDirectory{Path: "/r", Entries: []*pb.FileEntry{{Name: "a", Size: 1}}}
+	for _, json := range []bool{false, true} {
+		cmd := &cobra.Command{}
+		cmd.Flags().Bool("json", json, "")
+		cmd.SetOut(failingWriter{})
+		if err := writeLs(cmd, dir); err == nil || !strings.HasPrefix(err.Error(), "ls: ") {
+			t.Errorf("json=%v: error = %v, want a failure prefixed %q", json, err, "ls: ")
+		}
 	}
 }

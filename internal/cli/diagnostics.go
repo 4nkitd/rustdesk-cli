@@ -43,26 +43,23 @@ func runDiagnostics(cmd *cobra.Command, args []string) error {
 	peerID, password, remaining, err := resolveTarget(cmd, args)
 	if err != nil || len(remaining) != 0 {
 		de := &hbb.DiagnosticError{Stage: "resolve", Code: "invalid_target", Message: "could not resolve one peer target"}
-		if werr := writeDiagnostics(cmd, hbb.Diagnostics{Version: 1, Stage: de.Stage, Transport: "unknown", Error: de}); werr != error(de) {
-			return werr
-		}
+		failure := writeDiagnostics(cmd, hbb.Diagnostics{Version: 1, Stage: de.Stage, Transport: "unknown", Error: de})
 		// The diagnostic stays the same; only a config that cannot load is a
 		// runtime failure. Everything else is a usage error and exits 2.
 		var usage *UsageError
 		if len(remaining) != 0 || errors.As(err, &usage) {
-			return &UsageError{msg: de.Error(), err: de}
+			return &UsageError{msg: failure.Error(), err: failure}
 		}
-		return de
+		return failure
 	}
 	result := hbb.Probe(dialOpts(cmd, peerID, password, pb.ConnType_DEFAULT_CONN))
 	return writeDiagnostics(cmd, result)
 }
 
 func writeDiagnostics(cmd *cobra.Command, result hbb.Diagnostics) error {
+	var writeErr error
 	if isJSONFlag(cmd) {
-		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
-			return fmt.Errorf("%s: %w", cmd.Name(), err)
-		}
+		writeErr = json.NewEncoder(cmd.OutOrStdout()).Encode(result)
 	} else {
 		var out strings.Builder
 		status := "failed"
@@ -83,11 +80,14 @@ func writeDiagnostics(cmd *cobra.Command, result hbb.Diagnostics) error {
 		if result.Error != nil {
 			fmt.Fprintf(&out, "error: %s (%s)\n", result.Error.Message, result.Error.Code)
 		}
-		if _, err := io.WriteString(cmd.OutOrStdout(), out.String()); err != nil {
-			return fmt.Errorf("%s: %w", cmd.Name(), err)
-		}
+		_, writeErr = io.WriteString(cmd.OutOrStdout(), out.String())
 	}
-	if result.Error != nil {
+	switch {
+	case writeErr != nil && result.Error != nil:
+		return fmt.Errorf("%w; %s report not written: %w", result.Error, cmd.Name(), writeErr)
+	case writeErr != nil:
+		return fmt.Errorf("%s: %w", cmd.Name(), writeErr)
+	case result.Error != nil:
 		return result.Error
 	}
 	return nil

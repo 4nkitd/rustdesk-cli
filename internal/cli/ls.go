@@ -58,6 +58,10 @@ func runLs(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fail(err)
 	}
+	return writeLs(cmd, dir)
+}
+
+func writeLs(cmd *cobra.Command, dir *pb.FileDirectory) error {
 	entries := append([]*pb.FileEntry(nil), dir.GetEntries()...)
 	sort.Slice(entries, func(i, j int) bool {
 		if entries[i].GetEntryType() != entries[j].GetEntryType() {
@@ -77,7 +81,10 @@ func runLs(cmd *cobra.Command, args []string) error {
 				IsHidden:     e.GetIsHidden(),
 			})
 		}
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
+		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(out); err != nil {
+			return fmt.Errorf("ls: %w", err)
+		}
+		return nil
 	}
 
 	rows := [][]string{{"NAME", "TYPE", "SIZE", "MODIFIED"}}
