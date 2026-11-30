@@ -134,13 +134,18 @@ func TestMatchQuery(t *testing.T) {
 	}
 }
 
-// --tag is an exact, case-sensitive filter, unlike the substring search.
+// --tag matches a whole tag rather than a substring, but folds case: README
+// documents refs as matching a "case-insensitive name substring or tag", and
+// ResolveRef folds case, so an exact-case filter hid devices the operational
+// commands would happily act on.
 func TestHasTagString(t *testing.T) {
 	tags := []string{"prod", "eu-west"}
-	if !hasTagString(tags, "prod") {
-		t.Error("exact tag not matched")
+	for _, tag := range []string{"prod", "Prod", "PROD", "EU-West"} {
+		if !hasTagString(tags, tag) {
+			t.Errorf("hasTagString(%q) = false, want true", tag)
+		}
 	}
-	for _, tag := range []string{"Prod", "pro", "prodx", "", "west"} {
+	for _, tag := range []string{"pro", "prodx", "", "west"} {
 		if hasTagString(tags, tag) {
 			t.Errorf("hasTagString(%q) = true, want false", tag)
 		}

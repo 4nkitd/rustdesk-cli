@@ -155,9 +155,11 @@ func matchQuery(d hbb.Device, q string) bool {
 	return false
 }
 
+// ResolveRef matches tags with EqualFold, so a tag that selects a machine for
+// every operational command has to be visible to the listing that finds it.
 func hasTagString(tags []string, tag string) bool {
 	for _, t := range tags {
-		if t == tag {
+		if strings.EqualFold(t, tag) {
 			return true
 		}
 	}
