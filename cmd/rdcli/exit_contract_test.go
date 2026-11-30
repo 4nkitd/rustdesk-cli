@@ -165,7 +165,9 @@ func TestExitContractDiagnosticsResolution(t *testing.T) {
 		{"info_unknown", false, []string{"main", "info", "no-such-machine-reference"}, 2},
 		{"info_blank", false, []string{"main", "info", "   "}, 2},
 		{"doctor_json_unknown", false, []string{"main", "doctor", "--json", "no-such-machine-reference"}, 2},
-		{"doctor_connect_extra", false, []string{"main", "-c", "no-such-machine-reference", "doctor"}, 2},
+		{"doctor_connect_unknown", false, []string{"main", "-c", "no-such-machine-reference", "doctor"}, 2},
+		// The reference resolves offline as a raw ID, so only the extra argument fails.
+		{"info_connect_extra", false, []string{"main", "-c", "123456789", "info", "extra"}, 2},
 		{"info_broken_config", true, []string{"main", "info", "123456789"}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
