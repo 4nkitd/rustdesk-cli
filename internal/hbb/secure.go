@@ -233,31 +233,3 @@ func (s *SecureConn) SetWriteDeadline(t time.Time) error {
 func (s *SecureConn) Underlying() net.Conn {
 	return s.conn
 }
-
-// SecureHandshake is retained as the raw X25519 key-exchange helper used for
-// the legacy rendezvous Token stream. It exchanges 32-byte public keys and
-// derives the shared secret via NaCl box precompute.
-func SecureHandshake(conn net.Conn, keypair KeyPair, theirPub []byte) ([32]byte, error) {
-	if len(keypair.Pub) != 32 || len(keypair.Priv) != 32 {
-		return [32]byte{}, fmt.Errorf("hbb: invalid local keypair length")
-	}
-	if len(theirPub) > 0 && len(theirPub) != 32 {
-		return [32]byte{}, fmt.Errorf("hbb: invalid remote public key length: %d", len(theirPub))
-	}
-
-	if _, err := writeFull(conn, keypair.Pub); err != nil {
-		return [32]byte{}, fmt.Errorf("hbb: failed to send public key: %w", err)
-	}
-
-	remotePub := make([]byte, 32)
-	if _, err := io.ReadFull(conn, remotePub); err != nil {
-		return [32]byte{}, fmt.Errorf("hbb: failed to read remote public key: %w", err)
-	}
-
-	targetPub := remotePub
-	if len(theirPub) == 32 {
-		targetPub = theirPub
-	}
-
-	return DeriveSharedSecret(keypair.Priv, targetPub)
-}

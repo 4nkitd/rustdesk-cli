@@ -12,7 +12,9 @@ import (
 	pb "github.com/4nkitd/rustdesk-cli/internal/hbb/proto"
 )
 
-func TestPunchHoleSuccess(t *testing.T) {
+// punch is the path Connect takes; --relay skips the NAT probe, which would
+// otherwise consume this listener's single accept.
+func TestPunchSuccess(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("Listen failed: %v", err)
@@ -35,7 +37,7 @@ func TestPunchHoleSuccess(t *testing.T) {
 		}
 
 		req := msg.GetPunchHoleRequest()
-		if req == nil || req.Id != "test-peer" {
+		if req == nil || req.Id != "test-peer" || req.LicenceKey != "key123" || !req.ForceRelay {
 			return
 		}
 
@@ -54,10 +56,11 @@ func TestPunchHoleSuccess(t *testing.T) {
 		_ = writeRendezvousMessage(conn, resp)
 	}()
 
-	peerAddr, pk, relay, natType, _, err := PunchHole(listener.Addr().String(), "test-peer", "", "key123", false, pb.ConnType_DEFAULT_CONN, 2*time.Second)
+	res, err := punch(listener.Addr().String(), "test-peer", "key123", "", true, pb.ConnType_DEFAULT_CONN, 2*time.Second)
 	if err != nil {
-		t.Fatalf("PunchHole failed: %v", err)
+		t.Fatalf("punch failed: %v", err)
 	}
+	peerAddr, pk, relay, natType := res.peerAddr, res.signedIDPk, res.relayServer, res.natType
 	if peerAddr != targetAddrPort {
 		t.Fatalf("peerAddr got %v, want %v", peerAddr, targetAddrPort)
 	}

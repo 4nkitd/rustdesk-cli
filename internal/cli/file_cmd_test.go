@@ -4,27 +4,6 @@ import (
 	"testing"
 )
 
-func TestIsRemotePath(t *testing.T) {
-	tests := []struct {
-		path string
-		want bool
-	}{
-		{"/remote/path", true},
-		{"/C:/remote/path", true},
-		{"/file.txt", true},
-		{"relative/path", false},
-		{"file.txt", false},
-		{"./file.txt", false},
-	}
-
-	for _, tt := range tests {
-		got := isRemotePath(tt.path)
-		if got != tt.want {
-			t.Errorf("isRemotePath(%q) = %v; want %v", tt.path, got, tt.want)
-		}
-	}
-}
-
 func TestLsCmdStructure(t *testing.T) {
 	cmd := newLsCmd()
 	if cmd.Name() != "ls" {

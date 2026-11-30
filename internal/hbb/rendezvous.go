@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/netip"
 	"strconv"
 	"time"
 
@@ -59,67 +58,6 @@ func writeRendezvousMessage(conn net.Conn, msg *pb.RendezvousMessage) error {
 	framed := Encode(data)
 	_, err = writeFull(conn, framed)
 	return err
-}
-
-func PunchHole(
-	server string,
-	peerID string,
-	password string,
-	key string,
-	forceRelay bool,
-	connType pb.ConnType,
-	timeout time.Duration,
-) (peerAddr netip.AddrPort, pk []byte, relayServer string, natType pb.NatType, isLocal bool, err error) {
-	addr := normalizeServerAddr(server)
-
-	conn, err := net.DialTimeout("tcp", addr, timeout)
-	if err != nil {
-		return peerAddr, nil, "", pb.NatType_UNKNOWN_NAT, false, err
-	}
-	defer conn.Close()
-
-	if timeout > 0 {
-		_ = conn.SetDeadline(time.Now().Add(timeout))
-	}
-
-	req := &pb.RendezvousMessage{
-		Union: &pb.RendezvousMessage_PunchHoleRequest{
-			PunchHoleRequest: &pb.PunchHoleRequest{
-				Id:         peerID,
-				NatType:    pb.NatType_UNKNOWN_NAT,
-				LicenceKey: key,
-				ConnType:   connType,
-				ForceRelay: forceRelay,
-			},
-		},
-	}
-
-	if err := writeRendezvousMessage(conn, req); err != nil {
-		return peerAddr, nil, "", pb.NatType_UNKNOWN_NAT, false, err
-	}
-
-	for {
-		resp, err := readRendezvousMessage(conn)
-		if err != nil {
-			return peerAddr, nil, "", pb.NatType_UNKNOWN_NAT, false, err
-		}
-
-		phResp := resp.GetPunchHoleResponse()
-		if phResp != nil {
-			if len(phResp.GetSocketAddr()) > 0 {
-				peerAddr = DecodeAddr(phResp.GetSocketAddr())
-				pk = phResp.GetPk()
-				relayServer = phResp.GetRelayServer()
-				natType = phResp.GetNatType()
-				isLocal = phResp.GetIsLocal()
-				return peerAddr, pk, relayServer, natType, isLocal, nil
-			}
-			if phResp.GetOtherFailure() != "" {
-				return peerAddr, nil, "", pb.NatType_UNKNOWN_NAT, false, peerReason(phResp.GetOtherFailure(), key)
-			}
-			return peerAddr, nil, "", pb.NatType_UNKNOWN_NAT, false, fmt.Errorf("punch hole failed: %v", phResp.GetFailure())
-		}
-	}
 }
 
 // QueryOnline checks the online state of peers via the rendezvous server.

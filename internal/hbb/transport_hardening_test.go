@@ -283,27 +283,6 @@ func TestTransportRejectsOversizedWritesBeforeEncryption(t *testing.T) {
 	}
 }
 
-func TestTransportHandshakeShortWrites(t *testing.T) {
-	local, err := GenerateKeyPair()
-	if err != nil {
-		t.Fatal(err)
-	}
-	remote, err := GenerateKeyPair()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writer := &hardeningWriter{chunk: 3}
-	conn := &hardeningConn{reader: bytes.NewReader(remote.Pub), writer: writer}
-	got, err := SecureHandshake(conn, local, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := DeriveSharedSecret(remote.Priv, local.Pub)
-	if err != nil || got != want || !bytes.Equal(writer.buf.Bytes(), local.Pub) {
-		t.Fatalf("short-write handshake mismatch: %v", err)
-	}
-}
-
 func TestTransportRawTransitionPreservesCoalescedBanner(t *testing.T) {
 	login := &pb.Message{Union: &pb.Message_LoginResponse{
 		LoginResponse: &pb.LoginResponse{Union: &pb.LoginResponse_PeerInfo{

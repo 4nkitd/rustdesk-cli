@@ -119,16 +119,6 @@ func runCp(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func isRemotePath(p string) bool {
-	if strings.HasPrefix(p, "/") {
-		return true
-	}
-	if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) {
-		return true
-	}
-	return false
-}
-
 func progressSpinner(pct int) string {
 	const barLen = 20
 	if pct < 0 {
