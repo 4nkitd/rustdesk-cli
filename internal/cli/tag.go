@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -93,12 +94,26 @@ func runTagRm(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 		return nil
 	}
+	had := slices.Contains(src.Tags(id), tag)
 	if err := src.RemoveTag(id, tag); err != nil {
 		fmt.Fprintf(os.Stderr, "tag rm: %v\n", err)
 		os.Exit(1)
 		return nil
 	}
-	fmt.Printf("removed tag %q from %s\n", tag, id)
+	out := cmd.OutOrStdout()
+	if had {
+		fmt.Fprintf(out, "removed tag %q from %s\n", tag, id)
+		return nil
+	}
+	// Removal compares exactly while lookups fold case, so name the stored
+	// spelling instead of implying the tag is gone.
+	for _, stored := range src.Tags(id) {
+		if strings.EqualFold(stored, tag) {
+			fmt.Fprintf(out, "no tag %q on %s; it has %q\n", tag, id, hbb.PrintableText(stored))
+			return nil
+		}
+	}
+	fmt.Fprintf(out, "no tag %q on %s\n", tag, id)
 	return nil
 }
 
