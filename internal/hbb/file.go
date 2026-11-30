@@ -107,6 +107,16 @@ func (ft *FileTransfer) sendTransferMessage(msg *pb.Message) error {
 	return ft.conn.Send(msg)
 }
 
+// Login clears the connection deadline on success, so a streaming loop has to
+// bound each read itself. Arming before every receive makes the window idle
+// rather than total: peer progress renews it, peer silence ends the transfer.
+func (ft *FileTransfer) recvTransferMessage() (*pb.Message, error) {
+	if err := ft.conn.sc.SetReadDeadline(time.Now().Add(ft.transferTimeout())); err != nil {
+		return nil, err
+	}
+	return ft.conn.Recv()
+}
+
 func (ft *FileTransfer) sendBlock(b *pb.FileTransferBlock) error {
 	return ft.sendTransferMessage(&pb.Message{Union: &pb.Message_FileResponse{FileResponse: &pb.FileResponse{
 		Union: &pb.FileResponse_Block{Block: b},
@@ -865,10 +875,11 @@ func ReadAllFilesList(opts DialOpts, remotePath string) ([]*pb.FileEntry, error)
 }
 
 func (ft *FileTransfer) readAllFilesList() ([]*pb.FileEntry, error) {
+	defer ft.conn.sc.SetReadDeadline(time.Time{})
 	var entries []*pb.FileEntry
 	var budget transferListBudget
 	for {
-		msg, err := ft.conn.Recv()
+		msg, err := ft.recvTransferMessage()
 		if err != nil {
 			return nil, err
 		}

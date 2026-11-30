@@ -383,6 +383,7 @@ func (ft *FileTransfer) receiveFiles(remotePath, localPath string, progress Prog
 	next := int32(0)
 	skipped := false
 	var doneBytes, totalBytes int64
+	defer ft.conn.sc.SetReadDeadline(time.Time{})
 	defer func() {
 		closeFile(cur)
 		if stage != nil {
@@ -494,12 +495,12 @@ func (ft *FileTransfer) receiveFiles(remotePath, localPath string, progress Prog
 		return nil
 	}
 	for {
-		msg, err := ft.conn.Recv()
+		msg, err := ft.recvTransferMessage()
 		if err != nil {
 			return err
 		}
 		if td := msg.GetTestDelay(); td != nil {
-			if err := ft.conn.Send(&pb.Message{Union: &pb.Message_TestDelay{TestDelay: td}}); err != nil {
+			if err := ft.sendTransferMessage(&pb.Message{Union: &pb.Message_TestDelay{TestDelay: td}}); err != nil {
 				return err
 			}
 		}
