@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,9 @@ const (
 	RS_PUB_KEY  = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw="
 	relayPort   = 21117
 	punchMaxTry = 3
+
+	// ioregPath is absolute on purpose; see machineUUID.
+	ioregPath = "/usr/sbin/ioreg"
 )
 
 type LoginKind int
@@ -662,24 +666,33 @@ func decryptH1Blob(blob string, machineID []byte) ([]byte, error) {
 
 // machineUUID returns the platform machine identifier RustDesk uses to key
 // local secretbox encryption (hbb_common get_uuid), or nil if unavailable.
+// The result is used directly as a decryption key, so the helper is resolved by
+// absolute path and only on the platform that provides it: a PATH lookup would
+// let any writable PATH entry choose the key.
 func machineUUID() []byte {
-	if out, err := exec.Command("ioreg", "-rd1", "-c", "IOPlatformExpertDevice").Output(); err == nil {
-		for _, line := range strings.Split(string(out), "\n") {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, `"IOPlatformUUID"`) {
-				if idx := strings.Index(line, "="); idx >= 0 {
-					u := strings.TrimSpace(line[idx+1:])
-					u = strings.Trim(u, `"`)
-					if u != "" {
-						return []byte(u)
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command(ioregPath, "-rd1", "-c", "IOPlatformExpertDevice").Output(); err == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				line = strings.TrimSpace(line)
+				if strings.HasPrefix(line, `"IOPlatformUUID"`) {
+					if idx := strings.Index(line, "="); idx >= 0 {
+						u := strings.TrimSpace(line[idx+1:])
+						u = strings.Trim(u, `"`)
+						if u != "" {
+							return []byte(u)
+						}
 					}
 				}
 			}
 		}
 	}
-	if id, err := os.ReadFile("/etc/machine-id"); err == nil {
-		if s := strings.TrimSpace(string(id)); s != "" {
-			return []byte(s)
+	if runtime.GOOS == "linux" {
+		for _, p := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
+			if id, err := os.ReadFile(p); err == nil {
+				if s := strings.TrimSpace(string(id)); s != "" {
+					return []byte(s)
+				}
+			}
 		}
 	}
 	return nil
