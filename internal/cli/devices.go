@@ -236,14 +236,20 @@ func fprintAligned(w io.Writer, rows [][]string) error {
 	}
 	var b strings.Builder
 	for _, r := range rows {
-		for i, c := range r {
+		// Stop at the last non-empty cell: trailing spaces are invisible noise
+		// for grep, diff and copy-paste, and devices often leaves its last
+		// columns empty.
+		last := len(r) - 1
+		for last > 0 && r[last] == "" {
+			last--
+		}
+		for i := 0; i <= last; i++ {
+			c := r[i]
 			if i > 0 {
 				b.WriteString("  ")
 			}
 			b.WriteString(c)
-			// The final cell of a row is never padded: trailing spaces are
-			// invisible noise for grep, diff and copy-paste.
-			if i < len(r)-1 {
+			if i < last {
 				b.WriteString(strings.Repeat(" ", widths[i]-utf8.RuneCountInString(c)))
 			}
 		}

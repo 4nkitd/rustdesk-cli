@@ -21,7 +21,7 @@ Local `go vet` and the race-enabled test suite pass on macOS arm64 with Go 1.27.
 - `tunnel` was the only command that exited 1 for bad arguments. A missing `-L` exited 2 but every malformed `-L` spec, and an unexpected positional alongside `-c`, exited 1, which README reserves for runtime, auth and network failure. A script retrying on 1 would keep retrying a permanently malformed invocation. All of them now exit 2.
 - `import-gui` truncated peer metadata at the first `#` before checking for quotes, so a hostname such as `web#1` was imported as the literal `"web` and used as both the display name and a tag.
 - `auth set ""` printed "token saved" and stored nothing, after which `auth status` reported "logged in (gui)" from the desktop-app fallback. Empty and whitespace-only tokens are rejected.
-- Tables measured column widths in bytes, so a non-ASCII name or tag shifted every column to its right. Widths are now counted in runes, the last cell of each row is no longer padded, and rows longer than the header no longer panic with an index out of range. Double-width runes such as CJK remain under-counted.
+- Tables measured column widths in bytes, so a non-ASCII name or tag shifted every column to its right. Widths are now counted in runes, rows end at their last non-empty cell, so no line carries trailing spaces even when its last columns are empty, and rows longer than the header no longer panic with an index out of range. Double-width runes such as CJK remain under-counted.
 
 ### Security
 

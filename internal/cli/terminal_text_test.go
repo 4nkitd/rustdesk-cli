@@ -65,3 +65,25 @@ func TestTagListingStripsControlCharacters(t *testing.T) {
 		}
 	}
 }
+
+// devices leaves PLATFORM and LAST_SEEN empty for local entries, so padding
+// stopped at the last cell still left the ONLINE column's padding behind.
+func TestTableRowsHaveNoTrailingSpaces(t *testing.T) {
+	var buf bytes.Buffer
+	rows := [][]string{
+		{"ID", "NAME", "ONLINE", "PLATFORM", "LAST_SEEN"},
+		{"123456789", "lab", "yes", "", ""},
+		{"1", "", "", "", ""},
+		{"42", "", "no", "Linux", ""},
+	}
+	if err := fprintAligned(&buf, rows); err != nil {
+		t.Fatal(err)
+	}
+	want := "ID         NAME  ONLINE  PLATFORM  LAST_SEEN\n" +
+		"123456789  lab   yes\n" +
+		"1\n" +
+		"42               no      Linux\n"
+	if buf.String() != want {
+		t.Fatalf("table:\n got %q\nwant %q", buf.String(), want)
+	}
+}
