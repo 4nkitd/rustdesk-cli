@@ -85,6 +85,13 @@ func runExitContractProcess(t *testing.T, brokenConfig bool, args ...string) (in
 		"TEMP=" + home,
 		"RDC_CONFIG=" + configPath,
 	}
+	// Under `go test -cover` the helper is the instrumented binary too. Without
+	// a destination it writes "GOCOVERDIR not set" to stderr, which these tests
+	// assert on. Point it at a scratch directory instead of dropping coverage.
+	if covDir, err := os.MkdirTemp("", "rdcli-covdata-"); err == nil {
+		t.Cleanup(func() { os.RemoveAll(covDir) })
+		cmd.Env = append(cmd.Env, "GOCOVERDIR="+covDir)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
