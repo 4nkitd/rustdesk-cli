@@ -201,6 +201,16 @@ func printDevices(cmd *cobra.Command, devs []hbb.Device) error {
 // and tags outside ASCII do not shift the table. Runes wider than one cell,
 // such as CJK, still occupy more columns than they are credited with.
 func fprintAligned(w io.Writer, rows [][]string) error {
+	// Cells hold remote text: peer file names, and address-book names, tags and
+	// platforms from the API server. Strip control characters before measuring.
+	clean := make([][]string, len(rows))
+	for i, r := range rows {
+		clean[i] = make([]string, len(r))
+		for j, c := range r {
+			clean[i][j] = hbb.PrintableText(c)
+		}
+	}
+	rows = clean
 	columns := 0
 	for _, r := range rows {
 		if len(r) > columns {

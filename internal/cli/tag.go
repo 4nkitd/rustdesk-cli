@@ -130,7 +130,7 @@ func runTagLs(cmd *cobra.Command, args []string) error {
 		if isJSONFlag(cmd) {
 			return printJSONTags(cmd.OutOrStdout(), map[string][]string{id: tags})
 		}
-		_, err := fmt.Fprintln(cmd.OutOrStdout(), strings.Join(tags, ","))
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), hbb.PrintableText(strings.Join(tags, ",")))
 		return err
 	}
 	devs, err := src.List()
@@ -156,7 +156,7 @@ func runTagLs(cmd *cobra.Command, args []string) error {
 	sort.Strings(ids)
 	var b strings.Builder
 	for _, id := range ids {
-		fmt.Fprintf(&b, "%s: %s\n", id, strings.Join(all[id], ","))
+		fmt.Fprintf(&b, "%s: %s\n", hbb.PrintableText(id), hbb.PrintableText(strings.Join(all[id], ",")))
 	}
 	_, err = io.WriteString(cmd.OutOrStdout(), b.String())
 	return err

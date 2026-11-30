@@ -70,5 +70,22 @@ func sanitizePeerText(text string, secrets ...string) string {
 }
 
 func (c *Conn) PeerError(text string) error {
-	return errors.New(c.PeerText(text))
+	secrets := c.capturePeerSecrets()
+	return peerReason(text, secrets[:]...)
+}
+
+// peerReason is sanitizePeerText for text that becomes an error on its own. A
+// reason made only of control characters sanitises to "", which would print as
+// a blank line.
+func peerReason(text string, secrets ...string) error {
+	if text = sanitizePeerText(text, secrets...); strings.TrimSpace(text) == "" {
+		text = "remote gave no printable reason"
+	}
+	return errors.New(text)
+}
+
+// PrintableText strips control characters from remote-supplied text before it
+// is shown in a terminal, the same way PeerText does.
+func PrintableText(text string) string {
+	return peerTextWithoutControls(text)
 }

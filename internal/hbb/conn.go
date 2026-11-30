@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/nacl/secretbox"
 	"google.golang.org/protobuf/proto"
@@ -242,7 +243,7 @@ func punch(server, peerID, key, token string, forceRelay bool, connType pb.ConnT
 					return res, nil
 				}
 				if ph.GetOtherFailure() != "" {
-					return res, errors.New(sanitizePeerText(ph.GetOtherFailure(), token, key))
+					return res, peerReason(ph.GetOtherFailure(), token, key)
 				}
 				switch ph.GetFailure() {
 				case pb.PunchHoleResponse_ID_NOT_EXIST:
@@ -262,7 +263,7 @@ func punch(server, peerID, key, token string, forceRelay bool, connType pb.ConnT
 				res.signedIDPk = rr.GetPk()
 				res.uuid = rr.GetUuid()
 				if rr.GetRefuseReason() != "" {
-					return res, errors.New(sanitizePeerText(rr.GetRefuseReason(), token, key))
+					return res, peerReason(rr.GetRefuseReason(), token, key)
 				}
 				return res, nil
 			case *pb.RendezvousMessage_KeyExchange:
@@ -325,7 +326,7 @@ func requestRelayViaRendezvous(server, peerID, relayServer, key, token string, s
 		}
 		if rr := msg.GetRelayResponse(); rr != nil {
 			if rr.GetRefuseReason() != "" {
-				return "", "", nil, errors.New(sanitizePeerText(rr.GetRefuseReason(), token, key))
+				return "", "", nil, peerReason(rr.GetRefuseReason(), token, key)
 			}
 			return rr.GetRelayServer(), uuid, rr.GetPk(), nil
 		}
@@ -334,6 +335,11 @@ func requestRelayViaRendezvous(server, peerID, relayServer, key, token string, s
 }
 
 func connectRelay(relayServer, peerID, uuid, key string, connType pb.ConnType, timeout time.Duration) (*SecureConn, error) {
+	// The address comes from the rendezvous reply, which without a token is
+	// plaintext, and a dial error repeats it verbatim.
+	if strings.IndexFunc(relayServer, unicode.IsControl) >= 0 {
+		return nil, errors.New("hbb: rendezvous returned an invalid relay server address")
+	}
 	addr := normalizeRelay(relayServer)
 	conn, err := net.DialTimeout("tcp", addr, timeout)
 	if err != nil {

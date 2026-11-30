@@ -81,3 +81,30 @@ func TestSanitizePeerTextRedactsGivenSecrets(t *testing.T) {
 		t.Fatalf("sanitizePeerText = %q", got)
 	}
 }
+
+// The relay address comes from the rendezvous reply and ends up in dial
+// errors verbatim. It must be rejected before it can reach stderr.
+func TestConnectRelayRejectsUnprintableAddress(t *testing.T) {
+	for _, addr := range []string{"\x1b]0;owned\x07relay.example", "[::1%\x1b]0;owned\x07]:1", "relay.example\n"} {
+		_, err := connectRelay(addr, "123456789", "uuid", "", pb.ConnType_DEFAULT_CONN, 200*time.Millisecond)
+		if err == nil {
+			t.Fatalf("connectRelay(%q) succeeded", addr)
+		}
+		if strings.IndexFunc(err.Error(), unicode.IsControl) >= 0 {
+			t.Errorf("error carries server control characters: %q", err)
+		}
+	}
+}
+
+// A reason made only of control characters sanitises to "". Returned as an
+// error it would print a blank line and leave the operator nothing to go on.
+func TestUnprintablePeerReasonIsNotBlank(t *testing.T) {
+	for name, err := range map[string]error{
+		"peer error":   (&Conn{}).PeerError("\x1b\x07"),
+		"server error": peerReason("\x1b\x07\x00", "token"),
+	} {
+		if strings.TrimSpace(err.Error()) == "" {
+			t.Errorf("%s printed as a blank line", name)
+		}
+	}
+}
