@@ -32,7 +32,23 @@ type DeviceSource interface {
 
 const apiTimeout = 30 * time.Second
 
+// maxAPIResponseBytes caps what a rendezvous API server can make this process
+// buffer. Address books are small; the timeout alone would still allow a
+// hostile or compromised server to stream gigabytes into memory.
+const maxAPIResponseBytes = 8 << 20
+
 var apiClient = &http.Client{Timeout: apiTimeout}
+
+func readAPIBody(resp *http.Response, what string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s response: %w", what, err)
+	}
+	if len(data) > maxAPIResponseBytes {
+		return nil, fmt.Errorf("%s response exceeds %d bytes", what, maxAPIResponseBytes)
+	}
+	return data, nil
+}
 
 type localSource struct {
 	cfg *config.Config
@@ -234,9 +250,9 @@ func apiLogin(base, username, password string) (string, error) {
 		return "", fmt.Errorf("api login: %w", err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
+	data, err := readAPIBody(resp, "login")
 	if err != nil {
-		return "", fmt.Errorf("read login response: %w", err)
+		return "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("api login failed: status %d", resp.StatusCode)
@@ -264,9 +280,9 @@ func apiGetAB(base, token string) ([]apiEntry, error) {
 		return nil, fmt.Errorf("address book: %w", err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
+	data, err := readAPIBody(resp, "address book")
 	if err != nil {
-		return nil, fmt.Errorf("read address book response: %w", err)
+		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("address book failed: status %d", resp.StatusCode)
