@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"fmt"
 	"net"
 	"regexp"
 	"sort"
@@ -15,7 +14,7 @@ var customPeerID = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{5,15}$`)
 
 func ResolveRef(cfg *config.Config, ref string) (peerID, password string, err error) {
 	if strings.TrimSpace(ref) == "" {
-		return "", "", fmt.Errorf("machine reference must not be empty")
+		return "", "", usageErrorf("machine reference must not be empty")
 	}
 	if p, ok := cfg.Peers[ref]; ok {
 		return ref, p.Password, nil
@@ -44,19 +43,19 @@ func ResolveRef(cfg *config.Config, ref string) (peerID, password string, err er
 	}
 	sort.Strings(ids)
 	if len(ids) > 1 {
-		return "", "", fmt.Errorf("ambiguous machine reference %q: matches %s; use an exact ID", ref, strings.Join(ids, ", "))
+		return "", "", usageErrorf("ambiguous machine reference %q: matches %s; use an exact ID", ref, strings.Join(ids, ", "))
 	}
 	if len(ids) == 1 {
 		id := ids[0]
 		if strings.TrimSpace(id) == "" {
-			return "", "", fmt.Errorf("machine reference %q matches an empty configured ID", ref)
+			return "", "", usageErrorf("machine reference %q matches an empty configured ID", ref)
 		}
 		return id, cfg.Peers[id].Password, nil
 	}
 	if isRawPeerRef(ref) {
 		return ref, "", nil
 	}
-	return "", "", fmt.Errorf("unknown machine reference %q: use a configured name or tag, a RustDesk ID, or an IP address", ref)
+	return "", "", usageErrorf("unknown machine reference %q: use a configured name or tag, a RustDesk ID, or an IP address", ref)
 }
 
 func isRawPeerRef(ref string) bool {
