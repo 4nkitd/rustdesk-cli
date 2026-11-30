@@ -74,12 +74,10 @@ func (c *Config) parse(data []byte) error {
 			}
 			continue
 		}
-		eq := strings.Index(line, "=")
-		if eq < 0 {
+		key, value, ok := splitKeyValue(line)
+		if !ok {
 			continue
 		}
-		key := strings.TrimSpace(line[:eq])
-		value := strings.TrimSpace(line[eq+1:])
 		switch {
 		case section == "tags":
 			id, err := unquote(key)
@@ -404,6 +402,21 @@ func parseStringArray(value string) ([]string, error) {
 			return nil, fmt.Errorf("unquoted value in array %q", value)
 		}
 	}
+}
+
+// splitKeyValue skips a quoted key before looking for "=": the writer quotes
+// [tags] IDs, and an ID can contain "=", as RustDesk's base64_ peer file names
+// do in their padding.
+func splitKeyValue(line string) (key, value string, ok bool) {
+	if strings.HasPrefix(line, `"`) {
+		if end := findClosingQuote(line); end >= 0 {
+			if rest, found := strings.CutPrefix(strings.TrimSpace(line[end+1:]), "="); found {
+				return line[:end+1], strings.TrimSpace(rest), true
+			}
+		}
+	}
+	key, value, ok = strings.Cut(line, "=")
+	return strings.TrimSpace(key), strings.TrimSpace(value), ok
 }
 
 func findClosingQuote(s string) int {
