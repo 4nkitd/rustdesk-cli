@@ -33,22 +33,24 @@ type forwardSpec struct {
 	port      int32
 }
 
+// Spec errors are usage errors: README documents exit 2 for bad arguments and
+// exit 1 for runtime, auth and network failures.
 func parseForwardSpec(s string) (forwardSpec, error) {
 	parts := strings.Split(s, ":")
 	if len(parts) != 3 {
-		return forwardSpec{}, fmt.Errorf("invalid -L spec %q, want lport:rhost:rport", s)
+		return forwardSpec{}, usageErrorf("invalid -L spec %q, want lport:rhost:rport", s)
 	}
 	lport, err := strconv.Atoi(parts[0])
 	if err != nil || lport < 0 || lport > 65535 {
-		return forwardSpec{}, fmt.Errorf("invalid local port %q", parts[0])
+		return forwardSpec{}, usageErrorf("invalid local port %q", parts[0])
 	}
 	host := strings.TrimSpace(parts[1])
 	if host == "" {
-		return forwardSpec{}, fmt.Errorf("invalid -L spec %q: remote host must not be empty", s)
+		return forwardSpec{}, usageErrorf("invalid -L spec %q: remote host must not be empty", s)
 	}
 	rport, err := strconv.Atoi(parts[2])
 	if err != nil || rport < 1 || rport > 65535 {
-		return forwardSpec{}, fmt.Errorf("invalid remote port %q", parts[2])
+		return forwardSpec{}, usageErrorf("invalid remote port %q", parts[2])
 	}
 	return forwardSpec{localPort: lport, host: host, port: int32(rport)}, nil
 }
@@ -66,7 +68,7 @@ func runTunnel(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if len(remArgs) > 0 {
-		return fmt.Errorf("unexpected arguments: %v", remArgs)
+		return usageErrorf("unexpected arguments: %v", remArgs)
 	}
 	once, _ := cmd.Flags().GetBool("once")
 	specStr, _ := cmd.Flags().GetString("listen")

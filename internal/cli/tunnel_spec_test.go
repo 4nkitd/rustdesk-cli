@@ -1,11 +1,40 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"strings"
 	"testing"
 )
+
+// Bad -L arguments are usage errors. README documents exit 2 for usage and
+// exit 1 for runtime, auth and network failures; a script retrying on 1 would
+// otherwise keep retrying a permanently malformed invocation.
+func TestParseForwardSpecErrorsAreUsageErrors(t *testing.T) {
+	for _, spec := range []string{
+		"",
+		"3389",
+		"3389:localhost",
+		"3389:localhost:3389:extra",
+		"3389::3389",
+		"-1:localhost:22",
+		"65536:localhost:22",
+		"abc:localhost:22",
+		"3389:localhost:0",
+		"3389:localhost:abc",
+	} {
+		_, err := parseForwardSpec(spec)
+		if err == nil {
+			t.Errorf("parseForwardSpec(%q) accepted", spec)
+			continue
+		}
+		var ue *UsageError
+		if !errors.As(err, &ue) {
+			t.Errorf("parseForwardSpec(%q) returned %T (%v), want *UsageError", spec, err, err)
+		}
+	}
+}
 
 func TestParseForwardSpec(t *testing.T) {
 	for _, tc := range []struct {
