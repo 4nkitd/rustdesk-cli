@@ -102,12 +102,17 @@ func (c *BytesCodec) decodeFrame(src *[]byte) ([]byte, bool, error) {
 		return nil, false, nil
 	}
 
-	frame := (*src)[headLen:totalLen]
+	// The three-index slice keeps the frame's capacity inside its own bytes.
+	// Without it the frame would extend into the region the next append writes.
+	frame := (*src)[headLen:totalLen:totalLen]
 	*src = (*src)[totalLen:]
 	return frame, true, nil
 }
 
-var defaultCodec = NewBytesCodec()
+// defaultCodec is bounded: package-level DecodeFrame drops the decode error, so
+// an unbounded codec would let a caller buffer toward the 1 GiB wire maximum
+// while waiting for a frame that never completes.
+var defaultCodec = &BytesCodec{maxPacketLength: maxFramePayloadLength}
 
 func Encode(data []byte) []byte {
 	return defaultCodec.Encode(data)

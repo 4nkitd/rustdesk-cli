@@ -237,8 +237,16 @@ func queryOnlineTCP(addr string, framed []byte, timeout time.Duration) ([]byte, 
 	}
 	var readBuf []byte
 	tmp := make([]byte, 4096)
+	// Bound the frame length explicitly: the two-value DecodeFrame helper
+	// discards the decode error, so an over-long declared frame would just keep
+	// this loop reading until the deadline.
+	codec := BytesCodec{maxPacketLength: maxFramePayloadLength}
 	for {
-		if frame, ok := DecodeFrame(&readBuf); ok {
+		frame, ok, decErr := codec.decodeFrame(&readBuf)
+		if decErr != nil {
+			return nil, 0, fmt.Errorf("hbb: online response: %w", decErr)
+		}
+		if ok {
 			msg := &pb.RendezvousMessage{}
 			if err := decodeRendezvousMessage(frame, msg); err != nil {
 				return nil, 0, fmt.Errorf("hbb: unmarshal online response: %w", err)
