@@ -42,11 +42,22 @@ func parseForwardSpec(s string) (forwardSpec, error) {
 	if err != nil || lport < 0 || lport > 65535 {
 		return forwardSpec{}, fmt.Errorf("invalid local port %q", parts[0])
 	}
+	host := strings.TrimSpace(parts[1])
+	if host == "" {
+		return forwardSpec{}, fmt.Errorf("invalid -L spec %q: remote host must not be empty", s)
+	}
 	rport, err := strconv.Atoi(parts[2])
 	if err != nil || rport < 1 || rport > 65535 {
 		return forwardSpec{}, fmt.Errorf("invalid remote port %q", parts[2])
 	}
-	return forwardSpec{localPort: lport, host: parts[1], port: int32(rport)}, nil
+	return forwardSpec{localPort: lport, host: host, port: int32(rport)}, nil
+}
+
+// forwardBanner reports the address actually bound. spec.localPort may be 0,
+// which the kernel resolves to an ephemeral port the user would otherwise have
+// no way to discover.
+func forwardBanner(addr net.Addr, spec forwardSpec) string {
+	return fmt.Sprintf("listening on %s, forwarding to %s:%d\n", addr, spec.host, spec.port)
 }
 
 func runTunnel(cmd *cobra.Command, args []string) error {
@@ -110,7 +121,7 @@ func runTunnelListener(cmd *cobra.Command, opts hbb.DialOpts, spec forwardSpec) 
 	defer ln.Close()
 	stop := context.AfterFunc(cmd.Context(), func() { ln.Close() })
 	defer stop()
-	fmt.Fprintf(os.Stderr, "listening on 127.0.0.1:%d, forwarding to %s:%d\n", spec.localPort, spec.host, spec.port)
+	fmt.Fprint(os.Stderr, forwardBanner(ln.Addr(), spec))
 
 	for {
 		conn, err := ln.Accept()
