@@ -229,7 +229,7 @@ Online check via the rendezvous server (exit 0 = online, 1 = offline).
 | `--relay` | | Force relay, skip hole punching |
 | `--yes` | | Allow unsigned, unencrypted connections on a trusted network; not deletion/overwrite consent |
 | `--json` | | JSON output for commands that implement it; see below |
-| `--timeout <duration>` | | Connect timeout (default 10s) |
+| `--timeout <duration>` | | Connect timeout (default 10s). Downloads also abort after this long without peer data, but never sooner than 30s, matching the RustDesk client |
 
 ## JSON output
 

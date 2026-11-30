@@ -107,11 +107,18 @@ func (ft *FileTransfer) sendTransferMessage(msg *pb.Message) error {
 	return ft.conn.Send(msg)
 }
 
+// transferIdleFloor matches RustDesk's own client, which gives a silent peer
+// SEC30 before reporting Timeout (src/client/io_loop.rs). A peer on Linux or
+// macOS walks a recursive download's tree inside its connection loop and sends
+// nothing, keepalives included, until the listing is ready.
+var transferIdleFloor = 30 * time.Second
+
 // Login clears the connection deadline on success, so a streaming loop has to
 // bound each read itself. Arming before every receive makes the window idle
 // rather than total: peer progress renews it, peer silence ends the transfer.
 func (ft *FileTransfer) recvTransferMessage() (*pb.Message, error) {
-	if err := ft.conn.sc.SetReadDeadline(time.Now().Add(ft.transferTimeout())); err != nil {
+	idle := max(ft.transferTimeout(), transferIdleFloor)
+	if err := ft.conn.sc.SetReadDeadline(time.Now().Add(idle)); err != nil {
 		return nil, err
 	}
 	return ft.conn.Recv()

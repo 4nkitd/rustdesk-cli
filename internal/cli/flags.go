@@ -22,7 +22,7 @@ func registerCommonFlags(cmd *cobra.Command) {
 	cmd.PersistentFlags().Bool("relay", false, "force relay connection")
 	cmd.PersistentFlags().Bool("yes", false, "allow unsigned, unencrypted connections on a trusted network")
 	cmd.PersistentFlags().Bool("json", false, "output in JSON format")
-	cmd.PersistentFlags().Duration("timeout", 10*time.Second, "connection timeout")
+	cmd.PersistentFlags().Duration("timeout", 10*time.Second, "connection timeout; downloads also give a silent peer this long, at least 30s")
 }
 
 func resolveTarget(cmd *cobra.Command, args []string) (peerID, password string, remArgs []string, err error) {
