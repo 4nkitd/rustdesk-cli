@@ -32,6 +32,7 @@ type SecureConn struct {
 	mode      streamMode
 	encryptor *Encryptor
 	readBuf   []byte
+	readScrat []byte
 	decBuf    []byte
 	readErr   error
 	writeMu   sync.Mutex
@@ -174,9 +175,16 @@ func (s *SecureConn) ReadMessage() ([]byte, error) {
 	return frame, nil
 }
 
+// readScratchSize is the per-connection socket read buffer. It is retained on
+// the connection because readFrame runs once per protocol message and a
+// per-call buffer dominated allocation during file transfers.
+const readScratchSize = 4096
+
 func (s *SecureConn) readFrame() ([]byte, error) {
 	codec := BytesCodec{maxPacketLength: maxFramePayloadLength}
-	tmp := make([]byte, 4096)
+	if s.readScrat == nil {
+		s.readScrat = make([]byte, readScratchSize)
+	}
 	for {
 		frame, ok, err := codec.decodeFrame(&s.readBuf)
 		if err != nil {
@@ -191,9 +199,9 @@ func (s *SecureConn) readFrame() ([]byte, error) {
 			return nil, err
 		}
 		var n int
-		n, s.readErr = s.conn.Read(tmp)
+		n, s.readErr = s.conn.Read(s.readScrat)
 		if n > 0 {
-			s.readBuf = append(s.readBuf, tmp[:n]...)
+			s.readBuf = append(s.readBuf, s.readScrat[:n]...)
 		}
 	}
 }
