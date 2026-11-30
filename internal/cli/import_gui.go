@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/4nkitd/rustdesk-cli/internal/config"
 
@@ -62,6 +63,9 @@ func runImport(cmd *cobra.Command, args []string) error {
 		if err != nil || id == "" {
 			continue
 		}
+		if stale := strings.TrimSuffix(entry.Name(), ".toml"); stale != id {
+			migrateEncodedPeerID(cfg, stale, id)
+		}
 
 		existingPeer, exists := cfg.Peers[id]
 		if exists && existingPeer.Password != "" && !force {
@@ -90,7 +94,7 @@ func runImport(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	fmt.Printf("imported %d peers\n", importedCount)
+	fmt.Fprintf(cmd.OutOrStdout(), "imported %d peers\n", importedCount)
 	return nil
 }
 
@@ -141,19 +145,40 @@ func detectRustDeskPeersDir() (string, error) {
 }
 
 // RustDesk names the file of a peer whose ID contains <>:/\|?* "base64_" plus
-// the padded standard base64 of the ID, and decodes it the same way when it
-// lists peers; an undecodable name yields an empty ID, which import skips.
-// (PeerConfig::path and PeerConfig::peers in hbb_common config.rs.)
+// the padded standard base64 of the ID, and decodes it when it lists peers
+// (PeerConfig::path and PeerConfig::peers in hbb_common config.rs). Decoding is
+// as strict as the libsodium call RustDesk makes: no stray bits and no bytes
+// outside the alphabet. A name that fails, or does not decode to UTF-8, yields
+// an empty ID, which import skips.
 func decodeRustDeskPeerID(name string) string {
 	encoded, ok := strings.CutPrefix(name, "base64_")
 	if !ok || encoded == "" {
 		return name
 	}
-	decoded, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
+	if strings.ContainsAny(encoded, "\r\n") {
 		return ""
 	}
-	return strings.ToValidUTF8(string(decoded), "\uFFFD")
+	decoded, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || !utf8.Valid(decoded) {
+		return ""
+	}
+	return string(decoded)
+}
+
+// Builds before encoded names were decoded stored the file name itself as the
+// ID. Move that entry onto the decoded ID, or the two make every name and tag
+// that matches them ambiguous.
+func migrateEncodedPeerID(cfg *config.Config, stale, id string) {
+	if p, ok := cfg.Peers[stale]; ok {
+		if _, exists := cfg.Peers[id]; !exists {
+			cfg.Peers[id] = p
+		}
+		delete(cfg.Peers, stale)
+	}
+	for _, tag := range cfg.TagsFor(stale) {
+		cfg.AddTag(id, tag)
+	}
+	delete(cfg.Tags, stale)
 }
 
 func parsePeerFile(path string) (id, password, name string, info map[string]string, err error) {
