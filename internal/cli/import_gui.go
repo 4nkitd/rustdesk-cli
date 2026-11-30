@@ -244,8 +244,15 @@ func parseBytes(s string, out *[]byte) {
 	}
 }
 
+// parseTOMLString reads a value from RustDesk's own peer files. A '#' is only a
+// comment outside a quoted string, so the quoted form is matched first.
 func parseTOMLString(v string) string {
 	v = strings.TrimSpace(v)
+	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') {
+		if end := strings.IndexByte(v[1:], v[0]); end >= 0 {
+			return v[1 : end+1]
+		}
+	}
 	if idx := strings.Index(v, "#"); idx >= 0 {
 		v = strings.TrimSpace(v[:idx])
 	}
