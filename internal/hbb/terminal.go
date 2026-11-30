@@ -66,7 +66,7 @@ func OpenTerminal(opts DialOpts, rows, cols uint32) (*TerminalSession, error) {
 	}
 	if !terminalSupported(pi) {
 		conn.Close()
-		return nil, fmt.Errorf("peer version %s does not advertise terminal support; requires terminal-enabled RustDesk 1.4.1 or newer", pi.GetVersion())
+		return nil, fmt.Errorf("peer version %s does not advertise terminal support; requires terminal-enabled RustDesk 1.4.1 or newer", conn.PeerText(pi.GetVersion()))
 	}
 
 	return openTerminalOnConn(conn, rows, cols)
@@ -134,7 +134,7 @@ func openTerminalOnConn(conn *Conn, rows, cols uint32) (*TerminalSession, error)
 					if errMsg == "" {
 						errMsg = "failed to open terminal"
 					}
-					return nil, errors.New(errMsg)
+					return nil, conn.PeerError(errMsg)
 				}
 				ts.termID = opened.GetTerminalId()
 				matched := 0
@@ -161,7 +161,7 @@ func openTerminalOnConn(conn *Conn, rows, cols uint32) (*TerminalSession, error)
 					continue
 				}
 				conn.Close()
-				return nil, fmt.Errorf("terminal error: %s", u.Error.GetMessage())
+				return nil, fmt.Errorf("terminal error: %s", conn.PeerText(u.Error.GetMessage()))
 			case *pb.TerminalResponse_Closed:
 				if u.Closed.GetTerminalId() != ts.termID {
 					continue
@@ -193,7 +193,7 @@ func openTerminalOnConn(conn *Conn, rows, cols uint32) (*TerminalSession, error)
 			}
 		} else if reason := msg.GetMisc().GetCloseReason(); reason != "" {
 			conn.Close()
-			return nil, fmt.Errorf("peer closed: %s", reason)
+			return nil, fmt.Errorf("peer closed: %s", conn.PeerText(reason))
 		}
 	}
 }
@@ -283,7 +283,7 @@ func (ts *TerminalSession) Read(p []byte) (int, error) {
 				if errMsg == "" {
 					errMsg = "terminal error"
 				}
-				ts.err = errors.New(errMsg)
+				ts.err = ts.conn.PeerError(errMsg)
 				ts.mu.Unlock()
 			}
 		} else if td := msg.GetTestDelay(); td != nil {
@@ -293,7 +293,7 @@ func (ts *TerminalSession) Read(p []byte) (int, error) {
 				return 0, fmt.Errorf("terminal heartbeat: %w", err)
 			}
 		} else if reason := msg.GetMisc().GetCloseReason(); reason != "" {
-			return 0, fmt.Errorf("peer closed: %s", reason)
+			return 0, fmt.Errorf("peer closed: %s", ts.conn.PeerText(reason))
 		}
 	}
 }
