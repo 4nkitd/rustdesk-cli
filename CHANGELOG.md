@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+Local `go vet` and the race-enabled test suite pass on macOS arm64 with Go 1.27.3, and the tree cross-compiles for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64 and windows/amd64. No live-peer interoperability is claimed for these changes.
+
+### Fixed
+
+- Stop corrupting stored tags. `[tags]` arrays were truncated at the first `#` and split on every `,`, both of which the writer emits unescaped inside quoted values, so `prod#eu` reloaded as `"prod` and `team:a,b` became two tags. Because each save rewrote the parsed values, the damage persisted on disk. Arrays are now scanned quote-aware and malformed arrays are rejected instead of salvaged. Reproduced against the v0.2.0 binary.
+- `RemoveTag` compacted over the stored backing array, rewriting any slice a caller had already received from `TagsFor`. Tag mutations now allocate, and `TagsFor` hands out copies.
+- `cp` could panic mid-transfer. The progress bar clamped only its upper bound, so a percentage at or below -5 reached `strings.Repeat` with a negative count.
+- `tunnel -L` reported the requested local port rather than the bound address. With the documented `-L 0:...` form the kernel assigns an ephemeral port, so the banner said `127.0.0.1:0` and left no way to find the listener. An empty remote host in `-L` is now rejected before dialing instead of being passed to the peer.
+
+### Security
+
+- `machineUUID` invoked `ioreg` through `PATH` on every platform. Its output is used directly as the secretbox key that decrypts GUI-stored peer passwords, so any writable `PATH` entry could choose that key. The helper is now `/usr/sbin/ioreg` by absolute path and runs only on darwin; machine-id files are read only on linux, where `/var/lib/dbus/machine-id` is a new fallback. Windows behaviour is unchanged: no identifier was available before and none is now.
+- Bound address-book and login response bodies at 8 MiB. Both used `io.ReadAll`, so the 30s client timeout was the only limit on what a hostile or compromised API server could stream into memory.
+
+### Performance
+
+- Reuse the per-connection socket read buffer. `readFrame` runs once per protocol message and allocated a fresh 4 KiB buffer each call. `BenchmarkReadMessage` on darwin/arm64 with 200-byte messages: 339.2 ns/op, 4330 B/op, 1 alloc/op before; 29.3 ns/op, 234 B/op, 0 allocs/op after.
+
+### Testing
+
+- Added fuzz targets for the three decoders that see unauthenticated bytes: `decodePeerMessage`, `decodeRendezvousMessage` and the frame codec. Run locally without failures: 4.4M, 2.7M and 1.5M executions respectively.
+- Added a property test for `EncodeAddr`/`DecodeAddr` covering every byte and port boundary plus 50k random addresses, and two fuzz targets over the same code (2.6M and 2.4M executions). `DecodeAddr` parses `PunchHoleResponse.socket_addr` straight off the wire.
+- Pinned `humanSize` across the full `uint64` range; entry sizes come from the peer's listing and the function indexes a unit string with a loop counter.
+
 ## v0.2.0
 
 The combined local race-test suite and vet pass on macOS arm64 with Go 1.27.0, including encrypted CLI subprocess tests. Publication requires the separate GitHub test and native-build gates on Go 1.27.3. The approved live peer was offline, so no real-peer compatibility is claimed.
