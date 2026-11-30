@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/4nkitd/rustdesk-cli/internal/config"
 
@@ -137,11 +138,15 @@ func runAuthLogout(cmd *cobra.Command, args []string) error {
 }
 
 func runAuthSet(cmd *cobra.Command, args []string) error {
+	token := strings.TrimSpace(args[0])
+	if token == "" {
+		return usageErrorf("auth: token must not be empty; use `rdcli auth logout` to clear a stored token")
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return errors.New("auth: could not load config")
 	}
-	cfg.SetAccessToken(args[0])
+	cfg.SetAccessToken(token)
 	if err := cfg.Save(); err != nil {
 		return errors.New("auth: could not save config")
 	}
