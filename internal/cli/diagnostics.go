@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -40,7 +41,16 @@ func runDiagnostics(cmd *cobra.Command, args []string) error {
 	peerID, password, remaining, err := resolveTarget(cmd, args)
 	if err != nil || len(remaining) != 0 {
 		de := &hbb.DiagnosticError{Stage: "resolve", Code: "invalid_target", Message: "could not resolve one peer target"}
-		return writeDiagnostics(cmd, hbb.Diagnostics{Version: 1, Stage: de.Stage, Transport: "unknown", Error: de})
+		if werr := writeDiagnostics(cmd, hbb.Diagnostics{Version: 1, Stage: de.Stage, Transport: "unknown", Error: de}); werr != error(de) {
+			return werr
+		}
+		// The diagnostic stays the same; only a config that cannot load is a
+		// runtime failure. Everything else is a usage error and exits 2.
+		var usage *UsageError
+		if len(remaining) != 0 || errors.As(err, &usage) {
+			return &UsageError{msg: de.Error(), err: de}
+		}
+		return de
 	}
 	result := hbb.Probe(dialOpts(cmd, peerID, password, pb.ConnType_DEFAULT_CONN))
 	return writeDiagnostics(cmd, result)

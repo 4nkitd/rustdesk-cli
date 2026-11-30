@@ -8,9 +8,12 @@ import (
 
 type UsageError struct {
 	msg string
+	err error
 }
 
 func (e *UsageError) Error() string { return e.msg }
+
+func (e *UsageError) Unwrap() error { return e.err }
 
 func usageErrorf(format string, args ...any) error {
 	return &UsageError{msg: fmt.Sprintf(format, args...)}

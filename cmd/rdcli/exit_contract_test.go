@@ -152,6 +152,34 @@ func TestExitContractUsageErrors(t *testing.T) {
 	}
 }
 
+// info and doctor report a failed resolution as a structured diagnostic on
+// stdout, but it is still a usage error and must exit 2 like every other
+// command. A config that cannot load is not, and keeps exit 1.
+func TestExitContractDiagnosticsResolution(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		broken bool
+		args   []string
+		want   int
+	}{
+		{"info_unknown", false, []string{"main", "info", "no-such-machine-reference"}, 2},
+		{"info_blank", false, []string{"main", "info", "   "}, 2},
+		{"doctor_json_unknown", false, []string{"main", "doctor", "--json", "no-such-machine-reference"}, 2},
+		{"doctor_connect_extra", false, []string{"main", "-c", "no-such-machine-reference", "doctor"}, 2},
+		{"info_broken_config", true, []string{"main", "info", "123456789"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := runExitContractProcess(t, tc.broken, tc.args...)
+			if code != tc.want {
+				t.Fatalf("exit = %d, want %d; stdout=%q stderr=%q", code, tc.want, stdout, stderr)
+			}
+			if !strings.Contains(stdout, "resolve") || !strings.Contains(stderr, "could not resolve one peer target") {
+				t.Fatalf("diagnostic output changed: stdout=%q stderr=%q", stdout, stderr)
+			}
+		})
+	}
+}
+
 func TestExitContractRuntimeError(t *testing.T) {
 	code, stdout, stderr := runExitContractProcess(t, true, "main", "auth", "status")
 	if code != 1 || stdout != "" || stderr != "auth: could not load config\n" {
