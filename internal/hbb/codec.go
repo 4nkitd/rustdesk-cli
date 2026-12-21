@@ -22,6 +22,59 @@ func (c *BytesCodec) SetMaxPacketLength(maxLen int) {
 	c.maxPacketLength = maxLen
 }
 
+func decodeFrameHeader(src []byte) (headLen, payloadLen int, ok bool) {
+	if len(src) == 0 {
+		return 0, 0, false
+	}
+	headLen = int((src[0] & 0x3) + 1)
+	if len(src) < headLen {
+		return 0, 0, false
+	}
+	var n uint32
+	switch headLen {
+	case 1:
+		n = uint32(src[0])
+	case 2:
+		n = uint32(binary.LittleEndian.Uint16(src[0:2]))
+	case 3:
+		n = uint32(src[0]) | (uint32(src[1]) << 8) | (uint32(src[2]) << 16)
+	case 4:
+		n = binary.LittleEndian.Uint32(src[0:4])
+	}
+	return headLen, int(n >> 2), true
+}
+
+func frameLengthHint(src []byte) (int, bool) {
+	headLen, payloadLen, ok := decodeFrameHeader(src)
+	if !ok {
+		return 0, false
+	}
+	return headLen + payloadLen, true
+}
+
+func encodeHeader(dst []byte, length int) []byte {
+	if length <= 0x3F {
+		dst[0] = byte(length << 2)
+		return dst[:1]
+	}
+	if length <= 0x3FFF {
+		binary.LittleEndian.PutUint16(dst, uint16((length<<2)|0x1))
+		return dst[:2]
+	}
+	if length <= 0x3FFFFF {
+		h := uint32((length << 2) | 0x2)
+		dst[0] = byte(h)
+		dst[1] = byte(h >> 8)
+		dst[2] = byte(h >> 16)
+		return dst[:3]
+	}
+	if length <= 0x3FFFFFFF {
+		binary.LittleEndian.PutUint32(dst, uint32((length<<2)|0x3))
+		return dst[:4]
+	}
+	panic(fmt.Sprintf("hbb: payload length %d exceeds maximum limit (0x3FFFFFFF)", length))
+}
+
 func (c *BytesCodec) Encode(data []byte) []byte {
 	if c.raw {
 		out := make([]byte, len(data))
@@ -30,28 +83,8 @@ func (c *BytesCodec) Encode(data []byte) []byte {
 	}
 
 	length := len(data)
-	var header []byte
-
-	if length <= 0x3F {
-		header = []byte{byte(length << 2)}
-	} else if length <= 0x3FFF {
-		h := uint16((length << 2) | 0x1)
-		header = make([]byte, 2)
-		binary.LittleEndian.PutUint16(header, h)
-	} else if length <= 0x3FFFFF {
-		h := uint32((length << 2) | 0x2)
-		header = []byte{
-			byte(h & 0xFF),
-			byte((h >> 8) & 0xFF),
-			byte((h >> 16) & 0xFF),
-		}
-	} else if length <= 0x3FFFFFFF {
-		h := uint32((length << 2) | 0x3)
-		header = make([]byte, 4)
-		binary.LittleEndian.PutUint32(header, h)
-	} else {
-		panic(fmt.Sprintf("hbb: payload length %d exceeds maximum limit (0x3FFFFFFF)", length))
-	}
+	var headerBuf [4]byte
+	header := encodeHeader(headerBuf[:], length)
 
 	out := make([]byte, len(header)+length)
 	copy(out, header)
@@ -75,24 +108,10 @@ func (c *BytesCodec) decodeFrame(src *[]byte) ([]byte, bool, error) {
 		return data, true, nil
 	}
 
-	headLen := int(((*src)[0] & 0x3) + 1)
-	if len(*src) < headLen {
+	headLen, payloadLen, ok := decodeFrameHeader(*src)
+	if !ok {
 		return nil, false, nil
 	}
-
-	var n uint32
-	switch headLen {
-	case 1:
-		n = uint32((*src)[0])
-	case 2:
-		n = uint32(binary.LittleEndian.Uint16((*src)[0:2]))
-	case 3:
-		n = uint32((*src)[0]) | (uint32((*src)[1]) << 8) | (uint32((*src)[2]) << 16)
-	case 4:
-		n = binary.LittleEndian.Uint32((*src)[0:4])
-	}
-
-	payloadLen := int(n >> 2)
 	if c.maxPacketLength > 0 && payloadLen > c.maxPacketLength {
 		return nil, false, fmt.Errorf("hbb: frame payload length %d exceeds maximum %d", payloadLen, c.maxPacketLength)
 	}

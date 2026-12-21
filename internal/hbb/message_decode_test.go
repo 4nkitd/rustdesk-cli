@@ -24,6 +24,37 @@ func peerTestDirectory(entries []byte) []byte {
 	return peerTestBytes(18, peerTestBytes(1, entries))
 }
 
+func TestPeerMessageBudgetAllocatesRepeatedMapOnlyWhenNeeded(t *testing.T) {
+	msg := &pb.Message{Union: &pb.Message_Hash{Hash: &pb.Hash{Salt: "salt", Challenge: "challenge"}}}
+	raw, err := proto.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor := (&pb.Message{}).ProtoReflect().Descriptor()
+
+	allocs := testing.AllocsPerRun(10, func() {
+		var budget peerMessageBudget
+		if _, err := budget.scan(raw, descriptor, 1, 0); err != nil {
+			t.Fatal(err)
+		}
+		if budget.repeated != nil {
+			t.Fatal("repeated-field map allocated for a message without repeated fields")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("budget scan allocated %.0f times without repeated fields, want 0", allocs)
+	}
+
+	repeated := peerTestBytes(15, peerTestBytes(8, []byte{1}))
+	var budget peerMessageBudget
+	if _, err := budget.scan(repeated, descriptor, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if budget.repeated == nil || budget.elements != 1 {
+		t.Fatalf("repeated field was not counted: map=%v elements=%d", budget.repeated, budget.elements)
+	}
+}
+
 func TestDecodePeerMessageRejectsEmptyEntryAmplification(t *testing.T) {
 	raw := peerTestDirectory(bytes.Repeat([]byte{0x1a, 0}, 16384))
 	msg := &pb.Message{Union: &pb.Message_Hash{Hash: &pb.Hash{Challenge: "unchanged"}}}

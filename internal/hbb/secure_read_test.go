@@ -2,6 +2,7 @@ package hbb
 
 import (
 	"bytes"
+	"encoding/binary"
 	"io"
 	"net"
 	"testing"
@@ -50,13 +51,38 @@ func framedStream(t testing.TB, payloads ...[]byte) []byte {
 // readFrame runs once per protocol message. A per-call scratch buffer showed up
 // as an allocation on every message during file transfers.
 func TestReadMessageDoesNotAllocatePerMessage(t *testing.T) {
-	res := testing.Benchmark(BenchmarkReadMessage)
-	if got := res.AllocsPerOp(); got != 0 {
-		t.Errorf("ReadMessage allocates %d times per message, want 0", got)
+	payload := bytes.Repeat([]byte{0xAB}, 200)
+	sc := NewSecureConn(&repeatingFrameConn{scriptedConn: &scriptedConn{}, frame: Encode(payload)})
+	if got, err := sc.ReadMessage(); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("warm-up ReadMessage = %d bytes, %v", len(got), err)
 	}
-	if got := res.AllocedBytesPerOp(); got > 1024 {
-		t.Errorf("ReadMessage allocates %d bytes per message, want well under the 4 KiB scratch buffer", got)
+	allocs := testing.AllocsPerRun(100, func() {
+		got, err := sc.ReadMessage()
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("ReadMessage = %d bytes, %v", len(got), err)
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("ReadMessage allocates %v times per message, want 0", allocs)
 	}
+}
+
+type repeatingFrameConn struct {
+	*scriptedConn
+	frame []byte
+	pos   int
+}
+
+func (c *repeatingFrameConn) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	n := copy(p, c.frame[c.pos:])
+	c.pos += n
+	if c.pos == len(c.frame) {
+		c.pos = 0
+	}
+	return n, nil
 }
 
 // Reusing the scratch buffer must not corrupt frames split across socket reads.
@@ -141,6 +167,19 @@ func TestEncryptedReadRoundTrip(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Fatalf("message %d mismatch", i)
 		}
+	}
+}
+
+func TestSparseLargeFrameDoesNotEagerlyAllocate(t *testing.T) {
+	var header [4]byte
+	binary.LittleEndian.PutUint32(header[:], uint32(maxFramePayloadLength<<2)|0x3)
+	data := append(header[:], bytes.Repeat([]byte{1}, 16)...)
+	sc := NewSecureConn(&scriptedConn{data: data, chunk: 1})
+	if _, err := sc.ReadMessage(); err == nil {
+		t.Fatal("incomplete sparse frame decoded unexpectedly")
+	}
+	if got := cap(sc.readBuf); got > 64<<10 {
+		t.Fatalf("sparse frame with 20 received bytes allocated %d bytes", got)
 	}
 }
 

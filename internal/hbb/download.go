@@ -377,6 +377,7 @@ func (ft *FileTransfer) receiveFiles(remotePath, localPath string, progress Prog
 	var names []string
 	var cur *os.File
 	var stage *downloadStage
+	var decBuf []byte
 	var written uint64
 	var digestHash = sha256.New()
 	confirmed := false
@@ -608,10 +609,12 @@ func (ft *FileTransfer) receiveFiles(remotePath, localPath string, progress Prog
 			}
 			data := b.GetData()
 			if b.GetCompressed() {
-				data, err = zstdDec.DecodeAll(data, nil)
-				if err != nil {
-					return fmt.Errorf("decompress block: %w", err)
+				var decErr error
+				data, decErr = zstdDec.DecodeAll(data, decBuf[:0])
+				if decErr != nil {
+					return fmt.Errorf("decompress block: %w", decErr)
 				}
+				decBuf = data[:0]
 			}
 			if uint64(len(data)) > files[next].GetSize()-written {
 				return errors.New("download exceeds advertised file size")

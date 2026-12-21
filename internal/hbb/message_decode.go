@@ -39,7 +39,7 @@ func decodeBudgetedMessage(raw []byte, msg proto.Message) error {
 	if len(raw) > maxPeerMessageBytes {
 		return errors.New("hbb: message exceeds wire byte limit")
 	}
-	budget := peerMessageBudget{repeated: make(map[protoreflect.FullName]int)}
+	budget := peerMessageBudget{}
 	if _, err := budget.scan(raw, msg.ProtoReflect().Descriptor(), 1, 0); err != nil {
 		return fmt.Errorf("hbb: message: %w", err)
 	}
@@ -61,6 +61,9 @@ func (b *peerMessageBudget) addRepeated(field protoreflect.FieldDescriptor, coun
 	}
 	if count > maxPeerRepeatedElements-b.elements {
 		return errors.New("repeated element budget exceeded")
+	}
+	if b.repeated == nil {
+		b.repeated = make(map[protoreflect.FullName]int)
 	}
 	b.repeated[name] += count
 	b.elements += count

@@ -118,9 +118,13 @@ var transferIdleFloor = 60 * time.Second
 // Login clears the connection deadline on success, so a streaming loop has to
 // bound each read itself. Arming before every receive makes the window idle
 // rather than total: peer progress renews it, peer silence ends the transfer.
-func (ft *FileTransfer) recvTransferMessage() (*pb.Message, error) {
+func (ft *FileTransfer) transferReadDeadline() error {
 	idle := max(ft.transferTimeout(), transferIdleFloor)
-	if err := ft.conn.sc.SetReadDeadline(time.Now().Add(idle)); err != nil {
+	return ft.conn.sc.SetReadDeadline(time.Now().Add(idle))
+}
+
+func (ft *FileTransfer) recvTransferMessage() (*pb.Message, error) {
+	if err := ft.transferReadDeadline(); err != nil {
 		return nil, err
 	}
 	return ft.conn.Recv()
@@ -740,6 +744,14 @@ func (ft *FileTransfer) streamFile(id, fileNum int32, source *uploadSource, path
 		return 0, errors.New("upload source changed before transfer")
 	}
 	buf := make([]byte, fileBlockSize)
+	var compBuf []byte
+	// 0: undecided, 1: compress, -1: probe then skip with backoff.
+	compressMode := 0
+	skipInterval := 0
+	skipRemaining := 0
+	if isCompressedName(path) {
+		compressMode = -1
+	}
 	reader := io.LimitReader(f, int64(entry.GetSize()))
 	var sent int64
 	for {
@@ -752,10 +764,40 @@ func (ft *FileTransfer) streamFile(id, fileNum int32, source *uploadSource, path
 		}
 		data := buf[:n]
 		compressed := false
-		if !isCompressedName(path) {
-			if enc := zstdEnc.EncodeAll(data, nil); len(enc) < len(data) {
+		tryCompress := true
+		if isCompressedName(path) {
+			tryCompress = false
+		} else if compressMode == -1 {
+			if skipRemaining > 0 {
+				skipRemaining--
+				tryCompress = false
+			}
+		}
+		if tryCompress {
+			enc := zstdEnc.EncodeAll(data, compBuf[:0])
+			compBuf = enc[:0]
+			if len(enc) < len(data) {
 				data = enc
 				compressed = true
+				compressMode = 1
+				skipRemaining = 0
+			} else if compressMode != 1 {
+				firstFailure := compressMode == 0
+				compressMode = -1
+				if firstFailure {
+					skipInterval = 0
+					skipRemaining = 0
+				} else {
+					if skipInterval == 0 {
+						skipInterval = 1
+					} else {
+						skipInterval *= 2
+						if skipInterval > 32 {
+							skipInterval = 32
+						}
+					}
+					skipRemaining = skipInterval
+				}
 			}
 		}
 		if err := ft.sendBlock(&pb.FileTransferBlock{Id: id, FileNum: fileNum, Data: data, Compressed: compressed}); err != nil {
@@ -807,7 +849,11 @@ func localEntry(path string, fi os.FileInfo) *pb.FileEntry {
 func isCompressedName(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
-	case ".xz", ".gz", ".zip", ".7z", ".rar", ".bz2", ".tgz", ".png", ".jpg":
+	case ".xz", ".gz", ".zip", ".7z", ".rar", ".bz2", ".tgz", ".tbz2", ".txz", ".tlz",
+		".zst", ".zstd", ".lz4", ".br",
+		".png", ".jpg", ".jpeg", ".gif", ".webp",
+		".mp3", ".ogg", ".flac", ".mp4", ".mov", ".mkv", ".webm", ".avi",
+		".woff2":
 		return true
 	}
 	return false

@@ -32,11 +32,12 @@ type SecureConn struct {
 	mode      streamMode
 	encryptor *Encryptor
 	readBuf   []byte
-	readScrat []byte
 	decBuf    []byte
 	readErr   error
 	writeMu   sync.Mutex
 	writeErr  error
+	writeHdr  [4]byte
+	writeVec  [2][]byte
 }
 
 func NewSecureConn(conn net.Conn) *SecureConn {
@@ -139,12 +140,32 @@ func (s *SecureConn) Write(p []byte) (int, error) {
 	if s.mode == modeEncrypted {
 		payload = s.encryptor.Encrypt(p)
 	}
-	if _, err := writeFull(s.conn, Encode(payload)); err != nil {
+	header := encodeHeader(s.writeHdr[:], len(payload))
+	if err := s.writeFrame(header, payload); err != nil {
 		// A partial frame or advanced nonce makes further framed writes unsafe.
 		s.writeErr = err
 		return 0, err
 	}
 	return len(p), nil
+}
+
+// writeFrame sends the header and payload without copying them together. TCP
+// and Unix sockets use writev via net.Buffers; other net.Conn implementations
+// fall back to sequential full writes. Both preserve partial-write errors.
+func (s *SecureConn) writeFrame(header, payload []byte) error {
+	switch s.conn.(type) {
+	case *net.TCPConn, *net.UnixConn:
+		vec := net.Buffers(s.writeVec[:])
+		vec[0] = header
+		vec[1] = payload
+		_, err := vec.WriteTo(s.conn)
+		return err
+	}
+	if _, err := writeFull(s.conn, header); err != nil {
+		return err
+	}
+	_, err := writeFull(s.conn, payload)
+	return err
 }
 
 func writeFull(w io.Writer, p []byte) (int, error) {
@@ -175,16 +196,18 @@ func (s *SecureConn) ReadMessage() ([]byte, error) {
 	return frame, nil
 }
 
-// readScratchSize is the per-connection socket read buffer. It is retained on
-// the connection because readFrame runs once per protocol message and a
-// per-call buffer dominated allocation during file transfers.
-const readScratchSize = 4096
+// Read directly into readBuf, growing it once to the declared frame length so
+// a 64 KiB frame takes a couple of socket reads rather than 16+ 4 KiB ones.
+// Growth stays incremental for giant declared frames so a small header cannot
+// force a large allocation before the bytes arrive.
+const (
+	readScratchSize     = 4096
+	readGrowFloor       = 64 << 10
+	readDirectGrowLimit = 256 << 10
+)
 
 func (s *SecureConn) readFrame() ([]byte, error) {
 	codec := BytesCodec{maxPacketLength: maxFramePayloadLength}
-	if s.readScrat == nil {
-		s.readScrat = make([]byte, readScratchSize)
-	}
 	for {
 		frame, ok, err := codec.decodeFrame(&s.readBuf)
 		if err != nil {
@@ -198,12 +221,42 @@ func (s *SecureConn) readFrame() ([]byte, error) {
 			s.readErr = nil
 			return nil, err
 		}
+		s.ensureReadSpace()
 		var n int
-		n, s.readErr = s.conn.Read(s.readScrat)
+		n, s.readErr = s.conn.Read(s.readBuf[len(s.readBuf):cap(s.readBuf)])
 		if n > 0 {
-			s.readBuf = append(s.readBuf, s.readScrat[:n]...)
+			s.readBuf = s.readBuf[:len(s.readBuf)+n]
 		}
 	}
+}
+
+func (s *SecureConn) ensureReadSpace() {
+	total, hasHint := frameLengthHint(s.readBuf)
+	if len(s.readBuf) < cap(s.readBuf) {
+		if !hasHint || total <= cap(s.readBuf) || total > readDirectGrowLimit {
+			return
+		}
+	}
+	newCap := cap(s.readBuf) * 2
+	if newCap < readScratchSize {
+		newCap = readScratchSize
+	}
+	if hasHint && total > newCap {
+		if total <= readDirectGrowLimit {
+			newCap = total
+		} else if newCap < readGrowFloor {
+			newCap = readGrowFloor
+		}
+	}
+	if hasHint && newCap > total {
+		newCap = total
+	}
+	if newCap <= len(s.readBuf) {
+		newCap = len(s.readBuf) + readScratchSize
+	}
+	buf := make([]byte, len(s.readBuf), newCap)
+	copy(buf, s.readBuf)
+	s.readBuf = buf
 }
 
 func (s *SecureConn) Close() error {
