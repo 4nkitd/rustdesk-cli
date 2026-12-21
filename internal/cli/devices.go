@@ -47,7 +47,8 @@ func newDevicesCmd() *cobra.Command {
 	return cmd
 }
 
-func runDevices(cmd *cobra.Command, args []string) error {
+func runDevices(cmd *cobra.Command, args []string) (err error) {
+	defer func() { err = emitJSONError(cmd, err) }()
 	if len(args) != 0 {
 		return usageErrorf("usage: rdcli devices [--tag <tag>] [--online] [--json]")
 	}
@@ -56,9 +57,7 @@ func runDevices(cmd *cobra.Command, args []string) error {
 
 	devs, err := listDevices(cmd, "", tagFilter, onlineOnly)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "devices: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("devices: %w", err)
 	}
 	if err := printDevices(cmd, devs); err != nil {
 		return fmt.Errorf("devices: %w", err)
@@ -66,15 +65,14 @@ func runDevices(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func runDevicesSearch(cmd *cobra.Command, args []string) error {
+func runDevicesSearch(cmd *cobra.Command, args []string) (err error) {
+	defer func() { err = emitJSONError(cmd, err) }()
 	if len(args) != 1 {
 		return usageErrorf("usage: rdcli devices search <query> [--json]")
 	}
 	devs, err := listDevices(cmd, args[0], "", false)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "devices search: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("devices search: %w", err)
 	}
 	if err := printDevices(cmd, devs); err != nil {
 		return fmt.Errorf("devices search: %w", err)

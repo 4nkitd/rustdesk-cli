@@ -40,7 +40,8 @@ func newScreenshotCmd() *cobra.Command {
 	return cmd
 }
 
-func runScreenshot(cmd *cobra.Command, args []string) error {
+func runScreenshot(cmd *cobra.Command, args []string) (err error) {
+	defer func() { err = emitJSONError(cmd, err) }()
 	output, _ := cmd.Flags().GetString("output")
 	if strings.TrimSpace(output) == "" || output == "-" {
 		return usageErrorf("screenshot requires --output <file>; stdout is not supported")

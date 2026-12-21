@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/4nkitd/rustdesk-cli/internal/hbb"
@@ -27,7 +26,8 @@ func newPingCmd() *cobra.Command {
 	}
 }
 
-func runPing(cmd *cobra.Command, args []string) error {
+func runPing(cmd *cobra.Command, args []string) (err error) {
+	defer func() { err = emitJSONError(cmd, err) }()
 	peerID, _, remArgs, err := resolveTarget(cmd, args)
 	if err != nil {
 		return err
@@ -43,16 +43,14 @@ func runPing(cmd *cobra.Command, args []string) error {
 	online, err := hbb.CheckOnline(server, peerID, timeout)
 	latency := time.Since(start)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ping failed: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("ping failed: %w", err)
 	}
 
 	if err := writePing(cmd, peerID, online, latency); err != nil {
 		return err
 	}
 	if !online {
-		os.Exit(1)
+		return &SilentExitError{Code: 1}
 	}
 	return nil
 }

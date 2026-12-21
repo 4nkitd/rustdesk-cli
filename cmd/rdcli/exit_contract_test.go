@@ -132,7 +132,7 @@ func TestExitContractUsageErrors(t *testing.T) {
 		{"invalid_bool", []string{"version", "--json=not-a-bool"}, "invalid argument"},
 		{"invalid_duration", []string{"version", "--timeout=not-a-duration"}, "invalid argument"},
 		{"missing_flag_value", []string{"version", "--timeout"}, "flag needs an argument"},
-		{"cobra_missing_argument", []string{"auth", "set"}, "accepts 1 arg(s), received 0"},
+		{"cobra_missing_argument", []string{"auth", "set"}, "usage: rdcli auth set <token> | rdcli auth set --stdin"},
 		{"cobra_extra_argument", []string{"screenshot", "first", "second"}, "accepts at most 1 arg(s), received 2"},
 		{"conflicting_flags", []string{"cp", "--overwrite", "--skip"}, "none of the others can be"},
 		{"completion_extra_argument", []string{"completion", "bash", "extra"}, "unknown command"},

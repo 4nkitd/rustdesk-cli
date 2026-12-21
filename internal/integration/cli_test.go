@@ -113,8 +113,17 @@ func TestCLIEncryptedLoopback(t *testing.T) {
 		output := filepath.Join(t.TempDir(), "invalid.png")
 		result := fixture.run(t, h, "screenshot", fixtureID, "--output", output, "--json")
 		result.requireCode(t, 1)
-		if result.stdout != "" || !strings.Contains(result.stderr, "invalid PNG") {
-			t.Fatalf("unexpected failure output: stdout=%q stderr=%q", result.stdout, result.stderr)
+		var failure struct {
+			Version int    `json:"version"`
+			Success bool   `json:"success"`
+			Error   string `json:"error"`
+		}
+		requireJSON(t, result.stdout, &failure)
+		if failure.Version != 1 || failure.Success || !strings.Contains(failure.Error, "invalid PNG") {
+			t.Fatalf("unexpected failure JSON: %s", result.stdout)
+		}
+		if !strings.Contains(result.stderr, "invalid PNG") {
+			t.Fatalf("unexpected failure stderr: %q", result.stderr)
 		}
 		if _, err := os.Stat(output); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("invalid screenshot created a file: %v", err)
@@ -126,8 +135,17 @@ func TestCLIEncryptedLoopback(t *testing.T) {
 		result := h.run(t, "screenshot", fixtureID, "--json", "--token", fixtureToken, "--password", fixturePassword,
 			"--server", unused.addr, "--key", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "--timeout", "100ms")
 		result.requireCode(t, 2)
-		if result.stdout != "" || !strings.Contains(result.stderr, "requires --output") {
-			t.Fatalf("unexpected usage output: stdout=%q stderr=%q", result.stdout, result.stderr)
+		var failure struct {
+			Version int    `json:"version"`
+			Success bool   `json:"success"`
+			Error   string `json:"error"`
+		}
+		requireJSON(t, result.stdout, &failure)
+		if failure.Version != 1 || failure.Success || !strings.Contains(failure.Error, "requires --output") {
+			t.Fatalf("unexpected usage JSON: %s", result.stdout)
+		}
+		if !strings.Contains(result.stderr, "requires --output") {
+			t.Fatalf("unexpected usage stderr: %q", result.stderr)
 		}
 	})
 

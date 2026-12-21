@@ -37,7 +37,10 @@ func runSh(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	ctx, stop := signalContext(cmd.Context())
+	defer stop()
 	opts := dialOpts(cmd, peerID, password, pb.ConnType_TERMINAL)
+	opts.Context = ctx
 
 	if len(remArgs) > 0 {
 		command := strings.Join(remArgs, " ")
@@ -45,10 +48,10 @@ func runSh(cmd *cobra.Command, args []string) error {
 		if timeout <= 0 {
 			return usageErrorf("--command-timeout must be greater than zero")
 		}
-		return runShOneShotContext(cmd.Context(), opts, command, timeout, cmd.OutOrStdout())
+		return runShOneShotContext(ctx, opts, command, timeout, cmd.OutOrStdout())
 	}
 
-	return runShInteractiveContext(cmd.Context(), opts)
+	return runShInteractiveContext(ctx, opts)
 }
 
 func runShInteractiveContext(ctx context.Context, opts hbb.DialOpts) error {

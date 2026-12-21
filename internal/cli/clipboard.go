@@ -31,7 +31,8 @@ func newClipboardCmd() *cobra.Command {
 	return cmd
 }
 
-func runClipboardGet(cmd *cobra.Command, args []string) error {
+func runClipboardGet(cmd *cobra.Command, args []string) (err error) {
+	defer func() { err = emitJSONError(cmd, err) }()
 	peerID, password, rest, err := resolveTarget(cmd, args)
 	if err != nil {
 		return err
@@ -62,7 +63,8 @@ func writeClipboardGet(cmd *cobra.Command, text string) error {
 	return err
 }
 
-func runClipboardSet(cmd *cobra.Command, args []string) error {
+func runClipboardSet(cmd *cobra.Command, args []string) (err error) {
+	defer func() { err = emitJSONError(cmd, err) }()
 	peerID, password, rest, err := resolveTarget(cmd, args)
 	if err != nil {
 		return err

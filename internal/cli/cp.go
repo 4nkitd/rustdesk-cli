@@ -1,17 +1,30 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/4nkitd/rustdesk-cli/internal/hbb"
 
 	pb "github.com/4nkitd/rustdesk-cli/internal/hbb/proto"
 )
+
+const cpProgressInterval = 100 * time.Millisecond
+
+type cpSummaryJSON struct {
+	Version    int    `json:"version"`
+	Success    bool   `json:"success"`
+	Direction  string `json:"direction"`
+	Files      int    `json:"files"`
+	Bytes      int64  `json:"bytes"`
+	DurationMs int64  `json:"duration_ms"`
+}
 
 func newCpCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -25,11 +38,14 @@ func newCpCmd() *cobra.Command {
 	cmd.Flags().Bool("overwrite", false, "allow replacing destination files; required for uploads")
 	cmd.Flags().Bool("skip", false, "skip existing destination files")
 	cmd.Flags().Bool("include-hidden", false, "include hidden files and directories")
+	cmd.Flags().Bool("quiet", false, "suppress progress and completion messages on stderr")
 	cmd.MarkFlagsMutuallyExclusive("overwrite", "skip")
 	return cmd
 }
 
-func runCp(cmd *cobra.Command, args []string) error {
+func runCp(cmd *cobra.Command, args []string) (err error) {
+	defer func() { err = emitJSONError(cmd, err) }()
+
 	peerID, password, remArgs, err := resolveTarget(cmd, args)
 	if err != nil {
 		return err
@@ -44,6 +60,7 @@ func runCp(cmd *cobra.Command, args []string) error {
 	skip, _ := cmd.Flags().GetBool("skip")
 	overwrite, _ := cmd.Flags().GetBool("overwrite")
 	includeHidden, _ := cmd.Flags().GetBool("include-hidden")
+	quiet, _ := cmd.Flags().GetBool("quiet")
 	if skip && overwrite {
 		return usageErrorf("--skip and --overwrite are mutually exclusive")
 	}
@@ -65,8 +82,15 @@ func runCp(cmd *cobra.Command, args []string) error {
 	if up && !overwrite {
 		return usageErrorf("uploads require --overwrite; the peer protocol cannot guarantee atomic no-clobber or skip")
 	}
+	directionName := "up"
+	if !up {
+		directionName = "down"
+	}
 
+	ctx, stop := signalContext(cmd.Context())
+	defer stop()
 	opts := dialOpts(cmd, peerID, password, pb.ConnType_FILE_TRANSFER)
+	opts.Context = ctx
 	remoteDir := dst
 	if !up {
 		remoteDir = src
@@ -87,14 +111,28 @@ func runCp(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	progress := func(filesDone, filesTotal int, doneBytes, totalBytes int64) {
-		if filesTotal == 0 {
+	errOut := cmd.ErrOrStderr()
+	showProgress := !quiet && stderrIsTerminal(cmd)
+	var lastProgress time.Time
+	printedProgress := false
+	var filesDone int
+	var doneBytes int64
+
+	progress := func(filesNow, filesTotal int, bytesNow, totalBytes int64) {
+		filesDone = filesNow
+		doneBytes = bytesNow
+		if !showProgress {
+			return
+		}
+		final := filesTotal > 0 && filesNow >= filesTotal
+		now := time.Now()
+		if !final && !lastProgress.IsZero() && now.Sub(lastProgress) < cpProgressInterval {
 			return
 		}
 		pct := 0
 		if totalBytes > 0 {
-			pct = int(float64(doneBytes) / float64(totalBytes) * 100)
-		} else if filesDone == filesTotal {
+			pct = int(float64(bytesNow) / float64(totalBytes) * 100)
+		} else if final {
 			pct = 100
 		}
 		// Clamp here so the bar and the printed number always agree.
@@ -103,7 +141,9 @@ func runCp(cmd *cobra.Command, args []string) error {
 		} else if pct > 100 {
 			pct = 100
 		}
-		fmt.Fprintf(os.Stderr, "\r%s %d/%d files %d%%", progressSpinner(pct), filesDone, filesTotal, pct)
+		fmt.Fprintf(errOut, "\r%s %d/%d files %d%%", progressSpinner(pct), filesNow, filesTotal, pct)
+		lastProgress = now
+		printedProgress = true
 	}
 
 	start := time.Now()
@@ -115,8 +155,30 @@ func runCp(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("cp: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "\rcopied in %s\n", time.Since(start).Round(time.Millisecond))
+	elapsed := time.Since(start)
+	if !quiet {
+		prefix := ""
+		if printedProgress {
+			prefix = "\r"
+		}
+		fmt.Fprintf(errOut, "%scopied in %s\n", prefix, elapsed.Round(time.Millisecond))
+	}
+	if isJSONFlag(cmd) {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(cpSummaryJSON{
+			Version:    1,
+			Success:    true,
+			Direction:  directionName,
+			Files:      filesDone,
+			Bytes:      doneBytes,
+			DurationMs: elapsed.Milliseconds(),
+		})
+	}
 	return nil
+}
+
+func stderrIsTerminal(cmd *cobra.Command) bool {
+	file, ok := cmd.ErrOrStderr().(*os.File)
+	return ok && term.IsTerminal(int(file.Fd()))
 }
 
 func progressSpinner(pct int) string {

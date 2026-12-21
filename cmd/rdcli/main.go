@@ -13,9 +13,16 @@ func main() {
 	root.SilenceUsage = true
 	root.SilenceErrors = true
 	if err := root.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		if !isSilentExit(err) {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		os.Exit(commandExitCode(err))
 	}
+}
+
+func isSilentExit(err error) bool {
+	var silent interface{ Silent() bool }
+	return errors.As(err, &silent) && silent.Silent()
 }
 
 func commandExitCode(err error) int {
