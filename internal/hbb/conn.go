@@ -1,6 +1,7 @@
 package hbb
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -52,6 +54,7 @@ type DialOpts struct {
 	Yes        bool
 	ConnType   pb.ConnType
 	Timeout    time.Duration
+	Context    context.Context
 }
 
 type punchResult struct {
@@ -72,6 +75,55 @@ type Conn struct {
 	peerInfo   *pb.PeerInfo
 	otpSent    bool
 	peerErrors peerErrorState
+	ctxOnce    sync.Once
+	stopCtx    func()
+}
+
+func normalizeContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func contextError(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
+func debugf(format string, args ...any) {
+	if os.Getenv("RDC_DEBUG") == "" {
+		return
+	}
+	fmt.Fprintf(os.Stderr, format, args...)
+}
+
+func (c *Conn) context() context.Context {
+	return normalizeContext(c.opts.Context)
+}
+
+func (c *Conn) watchContext() {
+	c.ctxOnce.Do(func() {
+		c.stopCtx = func() {}
+		ctx := c.context()
+		if ctx.Done() == nil {
+			return
+		}
+		if ctx.Err() != nil {
+			if c.sc != nil {
+				_ = c.sc.Close()
+			}
+			return
+		}
+		stop := context.AfterFunc(ctx, func() {
+			if c.sc != nil {
+				_ = c.sc.Close()
+			}
+		})
+		c.stopCtx = func() { stop() }
+	})
 }
 
 func normalizeRendezvous(server string) string {
@@ -96,14 +148,18 @@ func normalizeRelay(server string) string {
 // ed25519 key, the client replies with its ephemeral pubkey and a box-sealed
 // session key, and the stream switches to encrypted framing. Mirrors
 // secure_tcp_impl in rustdesk common.rs.
-func secureTcp(conn net.Conn, serverKey string) (*SecureConn, error) {
+func secureTcp(ctx context.Context, conn net.Conn, serverKey string) (*SecureConn, error) {
+	ctx = normalizeContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	rsPk, err := decodeRSKey(serverKey)
 	if err != nil {
 		return nil, err
 	}
 	msg, err := readRendezvousMessage(conn)
 	if err != nil {
-		return nil, fmt.Errorf("hbb: read key exchange: %w", err)
+		return nil, contextError(ctx, fmt.Errorf("hbb: read key exchange: %w", err))
 	}
 	ke := msg.GetKeyExchange()
 	if ke == nil || len(ke.GetKeys()) != 1 {
@@ -126,7 +182,7 @@ func secureTcp(conn net.Conn, serverKey string) (*SecureConn, error) {
 		},
 	}
 	if err := writeRendezvousMessage(conn, resp); err != nil {
-		return nil, err
+		return nil, contextError(ctx, err)
 	}
 	sc := NewSecureConn(conn)
 	sc.SetKey(key32)
@@ -158,121 +214,203 @@ func readRendezvousSecure(sc *SecureConn) (*pb.RendezvousMessage, error) {
 // It may return a RelayResponse in which case uuid and relayServer are set and
 // peerAddr is invalid.
 func punch(server, peerID, key, token string, forceRelay bool, connType pb.ConnType, timeout time.Duration) (punchResult, error) {
+	return punchContext(context.Background(), server, peerID, key, token, forceRelay, connType, timeout)
+}
+
+type natProbeResult struct {
+	natType pb.NatType
+}
+
+const natProbeGrace = 100 * time.Millisecond
+
+func punchContext(ctx context.Context, server, peerID, key, token string, forceRelay bool, connType pb.ConnType, timeout time.Duration) (punchResult, error) {
+	ctx = normalizeContext(ctx)
 	var res punchResult
 
 	addr := normalizeRendezvous(server)
 	var lastErr error
 
 	natType := pb.NatType_UNKNOWN_NAT
+	var natCh chan natProbeResult
+	var natCancel context.CancelFunc
 	if !forceRelay {
-		if nt, ntErr := TestNATType(server, minDuration(timeout, time.Second)); ntErr == nil {
-			natType = nt
+		probeCtx, cancel := context.WithCancel(ctx)
+		natCancel = cancel
+		defer natCancel()
+		natCh = make(chan natProbeResult, 1)
+		probeTimeout := minDuration(timeout, time.Second)
+		go func() {
+			nt, err := testNATTypeContext(probeCtx, server, probeTimeout)
+			if err != nil {
+				nt = pb.NatType_UNKNOWN_NAT
+			}
+			natCh <- natProbeResult{natType: nt}
+		}()
+	}
+	natPending := natCh != nil
+	resolveNat := func() {
+		if !natPending {
+			return
+		}
+		natPending = false
+		timer := time.NewTimer(natProbeGrace)
+		defer timer.Stop()
+		select {
+		case r := <-natCh:
+			natType = r.natType
+		case <-timer.C:
+			natCancel()
+		case <-ctx.Done():
+			natCancel()
 		}
 	}
 
+	dialer := net.Dialer{Timeout: timeout, Control: reuseControl}
 	for i := 0; i < punchMaxTry; i++ {
-		dialer := net.Dialer{Timeout: timeout, Control: reuseControl}
-		conn, err := dialer.Dial("tcp", addr)
-		if err != nil {
-			lastErr = fmt.Errorf("hbb: connect rendezvous: %w", err)
-			continue
+		if err := ctx.Err(); err != nil {
+			return res, err
 		}
-		if timeout > 0 {
-			_ = conn.SetDeadline(time.Now().Add(timeout))
-		}
-
-		local := conn.LocalAddr().(*net.TCPAddr)
-		res.localAddr = local.AddrPort()
-
-		req := &pb.RendezvousMessage{
-			Union: &pb.RendezvousMessage_PunchHoleRequest{
-				PunchHoleRequest: &pb.PunchHoleRequest{
-					Id:         peerID,
-					NatType:    natType,
-					LicenceKey: key,
-					Token:      token,
-					ConnType:   connType,
-					ForceRelay: forceRelay,
-					Version:    Version,
-				},
-			},
-		}
-		if forceRelay {
-			req.GetPunchHoleRequest().NatType = pb.NatType_SYMMETRIC
-		}
-
-		readMsg := func() (*pb.RendezvousMessage, error) { return readRendezvousMessage(conn) }
-		writeMsg := func(m *pb.RendezvousMessage) error { return writeRendezvousMessage(conn, m) }
-		if token != "" {
-			sc, scErr := secureTcp(conn, key)
-			if scErr != nil {
-				lastErr = fmt.Errorf("hbb: secure rendezvous: %w", scErr)
-				conn.Close()
-				continue
-			}
-			readMsg = func() (*pb.RendezvousMessage, error) { return readRendezvousSecure(sc) }
-			writeMsg = func(m *pb.RendezvousMessage) error { return writeRendezvousSecure(sc, m) }
-		}
-
-		if err := writeMsg(req); err != nil {
-			lastErr = fmt.Errorf("hbb: send punch request: %w", err)
-			conn.Close()
-			continue
-		}
-
-		for j := 0; j < 5; j++ {
-			msg, err := readMsg()
+		var (
+			completed   bool
+			terminalErr error
+		)
+		func() {
+			conn, err := dialer.DialContext(ctx, "tcp", addr)
 			if err != nil {
-				lastErr = fmt.Errorf("hbb: read punch response: %w", err)
-				break
+				if ctx.Err() != nil {
+					lastErr = ctx.Err()
+				} else {
+					lastErr = fmt.Errorf("hbb: connect rendezvous: %w", err)
+				}
+				return
+			}
+			defer conn.Close()
+			if err := ctx.Err(); err != nil {
+				lastErr = err
+				return
+			}
+			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+			defer stop()
+			if timeout > 0 {
+				_ = conn.SetDeadline(time.Now().Add(timeout))
 			}
 
-			switch u := msg.GetUnion().(type) {
-			case *pb.RendezvousMessage_PunchHoleResponse:
-				conn.Close()
-				ph := u.PunchHoleResponse
-				if os.Getenv("RDC_DEBUG") != "" {
-					fmt.Fprintf(os.Stderr, "hbb debug: punch response socket=%d failure=%v other=%q relay=%q\n", len(ph.GetSocketAddr()), ph.GetFailure(), ph.GetOtherFailure(), ph.GetRelayServer())
-				}
-				if len(ph.GetSocketAddr()) > 0 {
-					res.peerAddr = DecodeAddr(ph.GetSocketAddr())
-					res.signedIDPk = ph.GetPk()
-					res.relayServer = ph.GetRelayServer()
-					res.natType = ph.GetNatType()
-					res.isLocal = ph.GetIsLocal()
-					return res, nil
-				}
-				if ph.GetOtherFailure() != "" {
-					return res, peerReason(ph.GetOtherFailure(), token, key)
-				}
-				switch ph.GetFailure() {
-				case pb.PunchHoleResponse_ID_NOT_EXIST:
-					return res, errors.New("id does not exist")
-				case pb.PunchHoleResponse_OFFLINE:
-					return res, errors.New("remote desktop is offline")
-				case pb.PunchHoleResponse_LICENSE_MISMATCH:
-					return res, errors.New("key mismatch")
-				case pb.PunchHoleResponse_LICENSE_OVERUSE:
-					return res, errors.New("key overuse")
-				}
-				lastErr = errors.New("punch hole failed")
-			case *pb.RendezvousMessage_RelayResponse:
-				conn.Close()
-				rr := u.RelayResponse
-				res.relayServer = rr.GetRelayServer()
-				res.signedIDPk = rr.GetPk()
-				res.uuid = rr.GetUuid()
-				if rr.GetRefuseReason() != "" {
-					return res, peerReason(rr.GetRefuseReason(), token, key)
-				}
-				return res, nil
-			case *pb.RendezvousMessage_KeyExchange:
-				continue
-			default:
-				lastErr = fmt.Errorf("hbb: unexpected rendezvous message %T", u)
+			local := conn.LocalAddr().(*net.TCPAddr)
+			res.localAddr = local.AddrPort()
+
+			resolveNat()
+			req := &pb.RendezvousMessage{
+				Union: &pb.RendezvousMessage_PunchHoleRequest{
+					PunchHoleRequest: &pb.PunchHoleRequest{
+						Id:         peerID,
+						NatType:    natType,
+						LicenceKey: key,
+						Token:      token,
+						ConnType:   connType,
+						ForceRelay: forceRelay,
+						Version:    Version,
+					},
+				},
 			}
+			if forceRelay {
+				req.GetPunchHoleRequest().NatType = pb.NatType_SYMMETRIC
+			}
+
+			readMsg := func() (*pb.RendezvousMessage, error) { return readRendezvousMessage(conn) }
+			writeMsg := func(m *pb.RendezvousMessage) error { return writeRendezvousMessage(conn, m) }
+			if token != "" {
+				sc, scErr := secureTcp(ctx, conn, key)
+				if scErr != nil {
+					if ctx.Err() != nil {
+						lastErr = ctx.Err()
+					} else {
+						lastErr = fmt.Errorf("hbb: secure rendezvous: %w", scErr)
+					}
+					return
+				}
+				readMsg = func() (*pb.RendezvousMessage, error) { return readRendezvousSecure(sc) }
+				writeMsg = func(m *pb.RendezvousMessage) error { return writeRendezvousSecure(sc, m) }
+			}
+
+			if err := writeMsg(req); err != nil {
+				if ctx.Err() != nil {
+					lastErr = ctx.Err()
+				} else {
+					lastErr = fmt.Errorf("hbb: send punch request: %w", err)
+				}
+				return
+			}
+
+			for j := 0; j < 5; j++ {
+				msg, err := readMsg()
+				if err != nil {
+					if ctx.Err() != nil {
+						lastErr = ctx.Err()
+					} else {
+						lastErr = fmt.Errorf("hbb: read punch response: %w", err)
+					}
+					break
+				}
+
+				switch u := msg.GetUnion().(type) {
+				case *pb.RendezvousMessage_PunchHoleResponse:
+					ph := u.PunchHoleResponse
+					debugf("hbb debug: punch response socket=%d failure=%v otherLen=%d relayLen=%d\n", len(ph.GetSocketAddr()), ph.GetFailure(), len(ph.GetOtherFailure()), len(ph.GetRelayServer()))
+					if len(ph.GetSocketAddr()) > 0 {
+						res.peerAddr = DecodeAddr(ph.GetSocketAddr())
+						res.signedIDPk = ph.GetPk()
+						res.relayServer = ph.GetRelayServer()
+						res.natType = ph.GetNatType()
+						res.isLocal = ph.GetIsLocal()
+						completed = true
+						return
+					}
+					if ph.GetOtherFailure() != "" {
+						terminalErr = peerReason(ph.GetOtherFailure(), token, key)
+						return
+					}
+					switch ph.GetFailure() {
+					case pb.PunchHoleResponse_ID_NOT_EXIST:
+						terminalErr = errors.New("id does not exist")
+						return
+					case pb.PunchHoleResponse_OFFLINE:
+						terminalErr = errors.New("remote desktop is offline")
+						return
+					case pb.PunchHoleResponse_LICENSE_MISMATCH:
+						terminalErr = errors.New("key mismatch")
+						return
+					case pb.PunchHoleResponse_LICENSE_OVERUSE:
+						terminalErr = errors.New("key overuse")
+						return
+					}
+					lastErr = errors.New("punch hole failed")
+				case *pb.RendezvousMessage_RelayResponse:
+					rr := u.RelayResponse
+					res.relayServer = rr.GetRelayServer()
+					res.signedIDPk = rr.GetPk()
+					res.uuid = rr.GetUuid()
+					if rr.GetRefuseReason() != "" {
+						terminalErr = peerReason(rr.GetRefuseReason(), token, key)
+						return
+					}
+					completed = true
+					return
+				case *pb.RendezvousMessage_KeyExchange:
+					continue
+				default:
+					lastErr = fmt.Errorf("hbb: unexpected rendezvous message %T", u)
+				}
+			}
+		}()
+		if completed {
+			return res, nil
 		}
-		conn.Close()
+		if terminalErr != nil {
+			return res, terminalErr
+		}
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no response from rendezvous server")
@@ -283,12 +421,25 @@ func punch(server, peerID, key, token string, forceRelay bool, connType pb.ConnT
 // requestRelayViaRendezvous asks hbbs to assign a relay server for force-relay
 // connections.
 func requestRelayViaRendezvous(server, peerID, relayServer, key, token string, secure bool, timeout time.Duration) (string, string, []byte, error) {
+	return requestRelayViaRendezvousContext(context.Background(), server, peerID, relayServer, key, token, secure, timeout)
+}
+
+func requestRelayViaRendezvousContext(ctx context.Context, server, peerID, relayServer, key, token string, secure bool, timeout time.Duration) (string, string, []byte, error) {
+	ctx = normalizeContext(ctx)
 	addr := normalizeRendezvous(server)
-	conn, err := net.DialTimeout("tcp", addr, timeout)
+	conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", addr)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", "", nil, ctx.Err()
+		}
 		return "", "", nil, fmt.Errorf("hbb: connect rendezvous: %w", err)
 	}
 	defer conn.Close()
+	if err := ctx.Err(); err != nil {
+		return "", "", nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	if timeout > 0 {
 		_ = conn.SetDeadline(time.Now().Add(timeout))
 	}
@@ -309,19 +460,25 @@ func requestRelayViaRendezvous(server, peerID, relayServer, key, token string, s
 	readMsg := func() (*pb.RendezvousMessage, error) { return readRendezvousMessage(conn) }
 	writeMsg := func(m *pb.RendezvousMessage) error { return writeRendezvousMessage(conn, m) }
 	if token != "" {
-		sc, scErr := secureTcp(conn, key)
+		sc, scErr := secureTcp(ctx, conn, key)
 		if scErr != nil {
+			if ctx.Err() != nil {
+				return "", "", nil, ctx.Err()
+			}
 			return "", "", nil, fmt.Errorf("hbb: secure rendezvous: %w", scErr)
 		}
 		readMsg = func() (*pb.RendezvousMessage, error) { return readRendezvousSecure(sc) }
 		writeMsg = func(m *pb.RendezvousMessage) error { return writeRendezvousSecure(sc, m) }
 	}
 	if err := writeMsg(req); err != nil {
-		return "", "", nil, err
+		return "", "", nil, contextError(ctx, err)
 	}
 	for i := 0; i < 12; i++ {
 		msg, err := readMsg()
 		if err != nil {
+			if ctx.Err() != nil {
+				return "", "", nil, ctx.Err()
+			}
 			break
 		}
 		if rr := msg.GetRelayResponse(); rr != nil {
@@ -335,16 +492,30 @@ func requestRelayViaRendezvous(server, peerID, relayServer, key, token string, s
 }
 
 func connectRelay(relayServer, peerID, uuid, key string, connType pb.ConnType, timeout time.Duration) (*SecureConn, error) {
+	return connectRelayContext(context.Background(), relayServer, peerID, uuid, key, connType, timeout)
+}
+
+func connectRelayContext(ctx context.Context, relayServer, peerID, uuid, key string, connType pb.ConnType, timeout time.Duration) (*SecureConn, error) {
+	ctx = normalizeContext(ctx)
 	// The address comes from the rendezvous reply, which without a token is
 	// plaintext, and a dial error repeats it verbatim.
 	if strings.IndexFunc(relayServer, unicode.IsControl) >= 0 {
 		return nil, errors.New("hbb: rendezvous returned an invalid relay server address")
 	}
 	addr := normalizeRelay(relayServer)
-	conn, err := net.DialTimeout("tcp", addr, timeout)
+	conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", addr)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("hbb: connect relay server: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	if timeout > 0 {
 		_ = conn.SetDeadline(time.Now().Add(timeout))
 	}
@@ -360,7 +531,7 @@ func connectRelay(relayServer, peerID, uuid, key string, connType pb.ConnType, t
 	}
 	if err := writeRendezvousMessage(conn, req); err != nil {
 		conn.Close()
-		return nil, err
+		return nil, contextError(ctx, err)
 	}
 	return NewSecureConn(conn), nil
 }
@@ -392,6 +563,7 @@ func decodeRSKey(key string) ([]byte, error) {
 // Connect establishes a connection to the peer via hole punch or relay and
 // performs the secure handshake. Login must still be called.
 func Connect(opts DialOpts) (*Conn, error) {
+	ctx := normalizeContext(opts.Context)
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = 10 * time.Second
@@ -401,7 +573,7 @@ func Connect(opts DialOpts) (*Conn, error) {
 		return connectDirect(opts, timeout)
 	}
 
-	pr, err := punch(opts.Server, opts.PeerID, opts.Key, opts.Token, opts.ForceRelay, opts.ConnType, timeout)
+	pr, err := punchContext(ctx, opts.Server, opts.PeerID, opts.Key, opts.Token, opts.ForceRelay, opts.ConnType, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -409,17 +581,21 @@ func Connect(opts DialOpts) (*Conn, error) {
 	var sc *SecureConn
 	var direct bool
 
-	if os.Getenv("RDC_DEBUG") != "" {
-		fmt.Fprintf(os.Stderr, "hbb debug: punch result peerAddr=%v relay=%q signedPkLen=%d\n", pr.peerAddr, pr.relayServer, len(pr.signedIDPk))
-	}
+	debugf("hbb debug: punch result peerAddr=%v relayLen=%d signedPkLen=%d\n", pr.peerAddr, len(pr.relayServer), len(pr.signedIDPk))
 
 	if !opts.ForceRelay && pr.peerAddr.IsValid() && pr.peerAddr.Port() > 0 {
-		conn, dErr := dialPunch(pr.localAddr, pr.peerAddr, connectTimeout(pr, timeout))
+		conn, dErr := dialPunchContext(ctx, pr.localAddr, pr.peerAddr, connectTimeout(pr, timeout))
 		if dErr == nil {
+			if err := ctx.Err(); err != nil {
+				conn.Close()
+				return nil, err
+			}
 			sc = NewSecureConn(conn)
 			direct = true
-		} else if os.Getenv("RDC_DEBUG") != "" {
-			fmt.Fprintf(os.Stderr, "hbb debug: direct punch failed: %v\n", dErr)
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
+		} else {
+			debugf("hbb debug: direct punch failed: %s\n", sanitizePeerText(dErr.Error(), opts.Password, opts.Token, opts.Key, opts.OTP))
 		}
 	}
 
@@ -428,7 +604,7 @@ func Connect(opts DialOpts) (*Conn, error) {
 		uuid := pr.uuid
 		signedIDPk := pr.signedIDPk
 		if uuid == "" {
-			rs, u, pk, rErr := requestRelayViaRendezvous(opts.Server, opts.PeerID, pr.relayServer, opts.Key, opts.Token, len(signedIDPk) > 0, timeout)
+			rs, u, pk, rErr := requestRelayViaRendezvousContext(ctx, opts.Server, opts.PeerID, pr.relayServer, opts.Key, opts.Token, len(signedIDPk) > 0, timeout)
 			if rErr != nil {
 				return nil, rErr
 			}
@@ -443,7 +619,7 @@ func Connect(opts DialOpts) (*Conn, error) {
 		if relayServer == "" {
 			return nil, errors.New("no relay server available")
 		}
-		sc, err = connectRelay(relayServer, opts.PeerID, uuid, opts.Key, opts.ConnType, timeout)
+		sc, err = connectRelayContext(ctx, relayServer, opts.PeerID, uuid, opts.Key, opts.ConnType, timeout)
 		if err != nil {
 			return nil, err
 		}
@@ -451,6 +627,7 @@ func Connect(opts DialOpts) (*Conn, error) {
 	}
 
 	c := &Conn{sc: sc, opts: opts, peerID: opts.PeerID, direct: direct}
+	c.watchContext()
 	c.capturePeerSecrets()
 	if err := c.secureHandshake(pr.signedIDPk, opts.Key); err != nil {
 		c.Close()
@@ -483,6 +660,7 @@ func isDirectIP(peer string) bool {
 // server. These connections are unencrypted (no SignedId channel), so the
 // caller must pass --yes to accept the insecure connection.
 func connectDirect(opts DialOpts, timeout time.Duration) (*Conn, error) {
+	ctx := normalizeContext(opts.Context)
 	if !opts.Yes {
 		return nil, errors.New("insecure direct connection to " + opts.PeerID + " requires --yes")
 	}
@@ -490,15 +668,23 @@ func connectDirect(opts DialOpts, timeout time.Duration) (*Conn, error) {
 	if _, _, err := net.SplitHostPort(addr); err != nil {
 		addr = net.JoinHostPort(addr, "21118")
 	}
-	conn, err := net.DialTimeout("tcp", addr, timeout)
+	conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", addr)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("hbb: direct connect: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		conn.Close()
+		return nil, err
 	}
 	if timeout > 0 {
 		_ = conn.SetDeadline(time.Now().Add(timeout))
 	}
 	sc := NewSecureConn(conn)
 	c := &Conn{sc: sc, opts: opts, peerID: opts.PeerID, direct: true}
+	c.watchContext()
 	c.capturePeerSecrets()
 	if err := c.secureHandshake(nil, opts.Key); err != nil {
 		c.Close()
@@ -515,12 +701,17 @@ func minDuration(a, b time.Duration) time.Duration {
 }
 
 func (c *Conn) secureHandshake(signedIDPk []byte, key string) error {
+	c.watchContext()
+	ctx := c.context()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	timeout := c.opts.Timeout
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
 	if err := c.sc.SetDeadline(time.Now().Add(timeout)); err != nil {
-		return err
+		return contextError(ctx, err)
 	}
 	rsPk, err := decodeRSKey(key)
 	if err != nil {
@@ -541,14 +732,15 @@ func (c *Conn) secureHandshake(signedIDPk []byte, key string) error {
 			return errors.New("hbb: peer identity unavailable; refusing unencrypted connection (use --yes only for a trusted network)")
 		}
 		fmt.Fprintln(os.Stderr, "warning: connection is unencrypted and peer identity is unverified")
-		return c.sendMessage(&pb.Message{})
+		return contextError(ctx, c.sendMessage(&pb.Message{}))
 	}
 
 	raw, err := c.sc.ReadMessage()
 	if err != nil {
-		if os.Getenv("RDC_DEBUG") != "" {
-			fmt.Fprintf(os.Stderr, "hbb debug: read signed id: %v\n", err)
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
+		debugf("hbb debug: read signed id: %s\n", c.PeerText(err.Error()))
 		return fmt.Errorf("hbb: read signed id: %w", err)
 	}
 	msg := &pb.Message{}
@@ -577,12 +769,10 @@ func (c *Conn) secureHandshake(signedIDPk []byte, key string) error {
 		},
 	}
 	if err := c.sendMessage(out); err != nil {
-		return err
+		return contextError(ctx, err)
 	}
 	c.sc.SetKey(key32)
-	if os.Getenv("RDC_DEBUG") != "" {
-		fmt.Fprintln(os.Stderr, "hbb debug: public key sent, session key set")
-	}
+	debugf("hbb debug: public key sent, session key set\n")
 	return nil
 }
 
@@ -602,22 +792,25 @@ func (c *Conn) sendMessage(msg *pb.Message) error {
 
 // Send writes a message on the connection.
 func (c *Conn) Send(msg *pb.Message) error {
-	return c.sendMessage(msg)
+	c.watchContext()
+	if err := c.sendMessage(msg); err != nil {
+		return contextError(c.context(), err)
+	}
+	return nil
 }
 
 // Recv reads the next message on the connection.
 func (c *Conn) Recv() (*pb.Message, error) {
+	c.watchContext()
 	raw, err := c.sc.ReadMessage()
 	if err != nil {
-		return nil, err
+		return nil, contextError(c.context(), err)
 	}
 	msg := &pb.Message{}
 	if err := decodePeerMessage(raw, msg); err != nil {
 		return nil, fmt.Errorf("hbb: parse message: %w", err)
 	}
-	if os.Getenv("RDC_DEBUG") != "" {
-		fmt.Fprintf(os.Stderr, "hbb debug: recv msg %T\n", msg.GetUnion())
-	}
+	debugf("hbb debug: recv msg %T\n", msg.GetUnion())
 	return msg, nil
 }
 
@@ -747,6 +940,11 @@ type LoginSpec struct {
 // Login sends the LoginRequest for the given kind and waits for the peer's
 // LoginResponse, returning the peer info on success.
 func (c *Conn) Login(kind LoginKind, spec LoginSpec) (*pb.PeerInfo, error) {
+	c.watchContext()
+	ctx := c.context()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	c.capturePeerSecrets()
 	defer func() { c.opts.OTP = "" }()
 	timeout := c.opts.Timeout
@@ -754,7 +952,7 @@ func (c *Conn) Login(kind LoginKind, spec LoginSpec) (*pb.PeerInfo, error) {
 		timeout = 10 * time.Second
 	}
 	if err := c.sc.SetDeadline(time.Now().Add(timeout)); err != nil {
-		return nil, err
+		return nil, contextError(ctx, err)
 	}
 	loginSent := false
 	// The peer sends Hash{challenge, salt} immediately after the secure
@@ -796,7 +994,7 @@ func (c *Conn) Login(kind LoginKind, spec LoginSpec) (*pb.PeerInfo, error) {
 			if err := c.sendMessage(&pb.Message{
 				Union: &pb.Message_LoginRequest{LoginRequest: lr},
 			}); err != nil {
-				return nil, err
+				return nil, contextError(ctx, err)
 			}
 			loginSent = true
 		case *pb.Message_LoginResponse:
@@ -815,7 +1013,7 @@ func (c *Conn) Login(kind LoginKind, spec LoginSpec) (*pb.PeerInfo, error) {
 				return nil, errors.New("empty peer info in login response")
 			}
 			if err := c.sc.SetDeadline(time.Time{}); err != nil {
-				return nil, err
+				return nil, contextError(ctx, err)
 			}
 			c.peerInfo = pi
 			return pi, nil
@@ -826,7 +1024,7 @@ func (c *Conn) Login(kind LoginKind, spec LoginSpec) (*pb.PeerInfo, error) {
 			if err := c.sendMessage(&pb.Message{
 				Union: &pb.Message_TestDelay{TestDelay: td},
 			}); err != nil {
-				return nil, err
+				return nil, contextError(ctx, err)
 			}
 		case *pb.Message_Misc:
 			misc := u.Misc
@@ -859,9 +1057,9 @@ func (c *Conn) HandleLoginError(message string) error {
 			return errors.New("hbb: peer 2FA code must contain 6 to 8 ASCII digits")
 		}
 		c.otpSent = true
-		return c.sendMessage(&pb.Message{
+		return contextError(c.context(), c.sendMessage(&pb.Message{
 			Union: &pb.Message_Auth_2Fa{Auth_2Fa: &pb.Auth2FA{Code: otp}},
-		})
+		}))
 	case "Wrong 2FA Code":
 		return errors.New("hbb: peer rejected 2FA code; reconnect with a fresh --otp or RDC_OTP")
 	case "Wrong Password":
@@ -888,13 +1086,24 @@ func (c *Conn) SetRaw() {
 }
 
 func (c *Conn) ReadRaw(p []byte) (int, error) {
-	return c.sc.Read(p)
+	c.watchContext()
+	n, err := c.sc.Read(p)
+	return n, contextError(c.context(), err)
 }
 
 func (c *Conn) WriteRaw(p []byte) (int, error) {
-	return c.sc.Write(p)
+	c.watchContext()
+	n, err := c.sc.Write(p)
+	return n, contextError(c.context(), err)
 }
 
 func (c *Conn) Close() error {
+	c.watchContext()
+	if c.stopCtx != nil {
+		c.stopCtx()
+	}
+	if c.sc == nil {
+		return nil
+	}
 	return c.sc.Close()
 }

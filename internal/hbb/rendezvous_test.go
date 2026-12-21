@@ -144,6 +144,75 @@ func TestCheckOnline(t *testing.T) {
 	}
 }
 
+func TestCheckOnlineDoesNotWaitForSilentUDP(t *testing.T) {
+	var tcpLn net.Listener
+	var udpLn net.PacketConn
+	var serverPort int
+	for attempt := 0; attempt < 20; attempt++ {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		if port == 65535 {
+			ln.Close()
+			continue
+		}
+		packet, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", port+1))
+		if err != nil {
+			ln.Close()
+			continue
+		}
+		tcpLn, udpLn, serverPort = ln, packet, port+1
+		break
+	}
+	if tcpLn == nil {
+		t.Fatal("could not bind adjacent tcp/udp ports")
+	}
+	defer tcpLn.Close()
+	defer udpLn.Close()
+
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			if _, _, err := udpLn.ReadFrom(buf); err != nil {
+				return
+			}
+		}
+	}()
+	go func() {
+		conn, err := tcpLn.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		msg, err := readRendezvousMessage(conn)
+		if err != nil {
+			return
+		}
+		if msg.GetOnlineRequest() == nil {
+			return
+		}
+		_ = writeRendezvousMessage(conn, &pb.RendezvousMessage{
+			Union: &pb.RendezvousMessage_OnlineResponse{
+				OnlineResponse: &pb.OnlineResponse{States: []byte{0x80}},
+			},
+		})
+	}()
+
+	start := time.Now()
+	online, err := CheckOnline(fmt.Sprintf("127.0.0.1:%d", serverPort), "race-peer", 2*time.Second)
+	if err != nil {
+		t.Fatalf("CheckOnline failed: %v", err)
+	}
+	if !online {
+		t.Fatal("expected online true")
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("CheckOnline waited %v for silent UDP before TCP fallback", elapsed)
+	}
+}
+
 func TestCheckOnlineUDP(t *testing.T) {
 	// Legacy hbbs answered OnlineRequest over UDP on the rendezvous port.
 	udpLn, err := net.ListenPacket("udp", "127.0.0.1:0")

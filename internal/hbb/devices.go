@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -37,7 +39,15 @@ const apiTimeout = 30 * time.Second
 // hostile or compromised server to stream gigabytes into memory.
 const maxAPIResponseBytes = 8 << 20
 
-var apiClient = &http.Client{Timeout: apiTimeout}
+var apiClient = &http.Client{
+	Timeout: apiTimeout,
+	// API credentials are attached to these requests; following a redirect
+	// could replay a password or bearer token to another origin or downgrade
+	// to HTTP. Callers turn any 3xx into a non-2xx API failure.
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 func readAPIBody(resp *http.Response, what string) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes+1))
@@ -119,7 +129,10 @@ func NewDeviceSource(cfg *config.Config) (DeviceSource, error) {
 }
 
 func APISource(cfg *config.Config) (DeviceSource, error) {
-	base := strings.TrimRight(cfg.APIServer, "/")
+	base, err := validateAPIServerURL(cfg.APIServer)
+	if err != nil {
+		return nil, err
+	}
 	token, err := apiLogin(base, cfg.APIUsername, cfg.APIPassword)
 	if err != nil {
 		return nil, err
@@ -200,7 +213,47 @@ func (s *apiSource) RemoveTag(id, tag string) error {
 	return nil
 }
 
+// validateAPIServerURL rejects unsafe API endpoints before any credential is
+// sent. Errors deliberately omit the raw URL so embedded userinfo cannot leak.
+func validateAPIServerURL(raw string) (string, error) {
+	if raw == "" || strings.TrimSpace(raw) != raw {
+		return "", fmt.Errorf("api server URL is empty or malformed")
+	}
+	if strings.ContainsAny(raw, "?#") {
+		return "", fmt.Errorf("api server URL must not include a query or fragment")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" || u.Hostname() == "" {
+		return "", fmt.Errorf("api server URL is malformed")
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("api server URL must not include userinfo")
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
+		return "", fmt.Errorf("api server URL must not include a query or fragment")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+	case "http":
+		host := strings.ToLower(u.Hostname())
+		ip := net.ParseIP(host)
+		if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return "", fmt.Errorf("api server URL uses http for a non-loopback host; use https")
+		}
+	default:
+		return "", fmt.Errorf("api server URL must use https (or http for loopback)")
+	}
+	if _, err := url.ParseRequestURI(raw); err != nil {
+		return "", fmt.Errorf("api server URL is malformed")
+	}
+	return strings.TrimRight(raw, "/"), nil
+}
+
 func (s *apiSource) pushAB(id string, tags []string) error {
+	base, err := validateAPIServerURL(s.base)
+	if err != nil {
+		return err
+	}
 	entries := make([]apiEntry, 0, len(s.entries))
 	ids := make([]string, 0, len(s.entries))
 	for k := range s.entries {
@@ -218,7 +271,7 @@ func (s *apiSource) pushAB(id string, tags []string) error {
 	if err != nil {
 		return fmt.Errorf("encode address book: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPut, s.base+"/api/ab", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPut, base+"/api/ab", bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build address book update: %w", err)
 	}
@@ -236,6 +289,10 @@ func (s *apiSource) pushAB(id string, tags []string) error {
 }
 
 func apiLogin(base, username, password string) (string, error) {
+	base, err := validateAPIServerURL(base)
+	if err != nil {
+		return "", err
+	}
 	body, err := json.Marshal(map[string]string{"username": username, "password": password})
 	if err != nil {
 		return "", fmt.Errorf("encode login request: %w", err)
@@ -270,6 +327,10 @@ func apiLogin(base, username, password string) (string, error) {
 }
 
 func apiGetAB(base, token string) ([]apiEntry, error) {
+	base, err := validateAPIServerURL(base)
+	if err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequest(http.MethodGet, base+"/api/ab", nil)
 	if err != nil {
 		return nil, fmt.Errorf("build address book request: %w", err)

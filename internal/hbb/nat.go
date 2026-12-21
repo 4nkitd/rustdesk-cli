@@ -1,6 +1,7 @@
 package hbb
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/netip"
@@ -13,11 +14,18 @@ import (
 )
 
 func dialPunch(local, peer netip.AddrPort, timeout time.Duration) (net.Conn, error) {
+	return dialPunchContext(context.Background(), local, peer, timeout)
+}
+
+func dialPunchContext(ctx context.Context, local, peer netip.AddrPort, timeout time.Duration) (net.Conn, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	d := net.Dialer{Timeout: timeout, Control: reuseControl}
 	if local.IsValid() && local.Port() > 0 && local.Addr().Unmap().Is4() == peer.Addr().Unmap().Is4() {
 		d.LocalAddr = net.TCPAddrFromAddrPort(local)
 	}
-	return d.Dial("tcp", peer.String())
+	return d.DialContext(ctx, "tcp", peer.String())
 }
 
 // TestNATType determines the local NAT behaviour the same way the reference
@@ -25,6 +33,13 @@ func dialPunch(local, peer netip.AddrPort, timeout time.Duration) (net.Conn, err
 // same local address, and compare the server-observed source ports. Equal
 // ports mean an asymmetric (cone) NAT; different ports mean symmetric.
 func TestNATType(server string, timeout time.Duration) (pb.NatType, error) {
+	return testNATTypeContext(context.Background(), server, timeout)
+}
+
+func testNATTypeContext(ctx context.Context, server string, timeout time.Duration) (pb.NatType, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	addr := normalizeServerAddr(server)
 	host, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -45,7 +60,20 @@ func TestNATType(server string, timeout time.Duration) (pb.NatType, error) {
 
 	port1, port2 := int32(0), int32(0)
 	var local *net.TCPAddr
+	var conns []net.Conn
+	var stops []func() bool
+	defer func() {
+		for _, stop := range stops {
+			stop()
+		}
+		for _, conn := range conns {
+			conn.Close()
+		}
+	}()
 	for i := 0; i < 2; i++ {
+		if err := ctx.Err(); err != nil {
+			return pb.NatType_UNKNOWN_NAT, err
+		}
 		target := addr
 		if i == 1 {
 			target = server2
@@ -54,12 +82,16 @@ func TestNATType(server string, timeout time.Duration) (pb.NatType, error) {
 		if timeout > 0 {
 			d.Deadline = time.Now().Add(timeout)
 		}
-		conn, err := d.Dial("tcp", target)
+		conn, err := d.DialContext(ctx, "tcp", target)
 		if err != nil {
+			if ctx.Err() != nil {
+				return pb.NatType_UNKNOWN_NAT, ctx.Err()
+			}
 			return pb.NatType_UNKNOWN_NAT, fmt.Errorf("hbb: nat test connect %s: %w", target, err)
 		}
+		conns = append(conns, conn)
+		stops = append(stops, context.AfterFunc(ctx, func() { _ = conn.Close() }))
 		// Keep the source port reserved until both probes finish.
-		defer conn.Close()
 		if timeout > 0 {
 			_ = conn.SetDeadline(time.Now().Add(timeout))
 		}
@@ -67,10 +99,16 @@ func TestNATType(server string, timeout time.Duration) (pb.NatType, error) {
 			local = conn.LocalAddr().(*net.TCPAddr)
 		}
 		if _, err := writeFull(conn, Encode(req)); err != nil {
+			if ctx.Err() != nil {
+				return pb.NatType_UNKNOWN_NAT, ctx.Err()
+			}
 			return pb.NatType_UNKNOWN_NAT, fmt.Errorf("hbb: nat test request: %w", err)
 		}
 		resp, err := readRendezvousMessage(conn)
 		if err != nil {
+			if ctx.Err() != nil {
+				return pb.NatType_UNKNOWN_NAT, ctx.Err()
+			}
 			return pb.NatType_UNKNOWN_NAT, fmt.Errorf("hbb: nat test response: %w", err)
 		}
 		tnr := resp.GetTestNatResponse()

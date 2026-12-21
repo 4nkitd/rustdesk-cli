@@ -1,6 +1,7 @@
 package hbb
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
 	"net"
@@ -50,7 +51,7 @@ func TestQueryOnlineTCPRejectsOverlongFrame(t *testing.T) {
 	}()
 
 	start := time.Now()
-	_, _, err = queryOnlineTCP(ln.Addr().String(), Encode([]byte("ping")), 5*time.Second)
+	_, _, err = queryOnlineTCP(context.Background(), ln.Addr().String(), Encode([]byte("ping")), 5*time.Second)
 	elapsed := time.Since(start)
 
 	if err == nil {
