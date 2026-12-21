@@ -2,11 +2,17 @@ package config
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
+
+// MaxConfigBytes caps how large an existing config file may be before Load or
+// `rdcli config check` refuses to process it.
+const MaxConfigBytes = 1 << 20
 
 type Peer struct {
 	Name     string
@@ -37,17 +43,56 @@ func Path() string {
 
 func Load() (*Config, error) {
 	cfg := &Config{Peers: map[string]Peer{}, Tags: map[string][]string{}}
-	data, err := os.ReadFile(Path())
+	path := Path()
+	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return cfg, nil
 		}
-		return nil, fmt.Errorf("config: read %s: %w", Path(), err)
+		return nil, fmt.Errorf("config: stat %s: %w", path, err)
+	}
+	if err := checkRegularFile(path, info, info.Size()); err != nil {
+		return nil, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("config: read %s: %w", path, err)
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("config: stat %s: %w", path, err)
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return nil, fmt.Errorf("config: %s changed while reading", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, MaxConfigBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("config: read %s: %w", path, err)
+	}
+	if len(data) > MaxConfigBytes {
+		return nil, fmt.Errorf("config: %s is larger than %d bytes", path, MaxConfigBytes)
 	}
 	if err := cfg.parse(data); err != nil {
-		return nil, fmt.Errorf("config: parse %s: %w", Path(), err)
+		return nil, fmt.Errorf("config: parse %s: %w", path, err)
 	}
 	return cfg, nil
+}
+
+func checkRegularFile(path string, info os.FileInfo, size int64) error {
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("config: refusing symlink %s; config must be a regular file", path)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("config: refusing non-regular file %s", path)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("config: %s permissions %04o are too open; run: chmod 600 %s", path, info.Mode().Perm(), path)
+	}
+	if size > MaxConfigBytes {
+		return fmt.Errorf("config: %s is larger than %d bytes", path, MaxConfigBytes)
+	}
+	return nil
 }
 
 func (c *Config) parse(data []byte) error {

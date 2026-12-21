@@ -4,9 +4,11 @@ import "github.com/spf13/cobra"
 
 func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "rdcli",
-		Short: "headless RustDesk client CLI",
+		Use:     "rdcli",
+		Short:   "headless RustDesk client CLI",
+		Version: version,
 	}
+	root.SetVersionTemplate("{{.Name}} {{.Version}}\n")
 	registerCommonFlags(root)
 	root.PersistentFlags().StringP("connect", "c", "", "machine ref (id, name, or tag)")
 
@@ -14,6 +16,7 @@ func NewRootCmd() *cobra.Command {
 		newConnectCmd(),
 		newDisconnectCmd(),
 		newAuthCmd(),
+		newConfigCmd(),
 		newVersionCmd(),
 		newPingCmd(),
 		newTunnelCmd(),

@@ -33,11 +33,12 @@ func newAuthCmd() *cobra.Command {
 		RunE:  runAuthLogout,
 	}
 	setCmd := &cobra.Command{
-		Use:   "set <token>",
+		Use:   "set [token]",
 		Short: "set login token explicitly",
-		Args:  cobra.ExactArgs(1),
+		Args:  maxNArgs(1, "usage: rdcli auth set <token> | rdcli auth set --stdin"),
 		RunE:  runAuthSet,
 	}
+	setCmd.Flags().Bool("stdin", false, "read token from standard input (a single trailing newline is removed)")
 	cmd.AddCommand(statusCmd, importCmd, logoutCmd, setCmd)
 	return cmd
 }
@@ -138,7 +139,23 @@ func runAuthLogout(cmd *cobra.Command, args []string) error {
 }
 
 func runAuthSet(cmd *cobra.Command, args []string) error {
-	token := strings.TrimSpace(args[0])
+	stdin, _ := cmd.Flags().GetBool("stdin")
+	if stdin && len(args) > 0 {
+		return usageErrorf("auth: provide the token either as an argument or with --stdin, not both")
+	}
+	if !stdin && len(args) == 0 {
+		return usageErrorf("usage: rdcli auth set <token> | rdcli auth set --stdin")
+	}
+	var token string
+	if stdin {
+		value, err := readPasswordSecret(cmd.InOrStdin(), "auth token from stdin")
+		if err != nil {
+			return err
+		}
+		token = strings.TrimSpace(value)
+	} else {
+		token = strings.TrimSpace(args[0])
+	}
 	if token == "" {
 		return usageErrorf("auth: token must not be empty; use `rdcli auth logout` to clear a stored token")
 	}

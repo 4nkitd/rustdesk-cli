@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -13,8 +14,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const maxSecretBytes = 64 << 10
+
 func registerCommonFlags(cmd *cobra.Command) {
-	cmd.PersistentFlags().String("password", "", "password for peer (env: RDC_PASSWORD)")
+	cmd.PersistentFlags().StringP("password", "p", "", "password for peer (env: RDC_PASSWORD; an explicitly empty --password disables the env fallback)")
+	cmd.PersistentFlags().Bool("password-stdin", false, "read peer password from standard input (a single trailing newline is removed)")
+	cmd.PersistentFlags().String("password-file", "", "read peer password from a regular file (a single trailing newline is removed)")
 	cmd.PersistentFlags().String("otp", "", "one-time code for peer 2FA (env: RDC_OTP; never saved)")
 	cmd.PersistentFlags().String("server", "", "rendezvous server override (env: RDC_SERVER)")
 	cmd.PersistentFlags().String("key", "", "licence key for self-hosted server (env: RDC_KEY)")
@@ -36,7 +41,9 @@ func resolveTarget(cmd *cobra.Command, args []string) (peerID, password string, 
 		if err != nil {
 			return "", "", nil, err
 		}
-		if fp := getPasswordFlag(cmd); fp != "" {
+		if fp, err := resolvePasswordFlag(cmd); err != nil {
+			return "", "", nil, err
+		} else if fp != "" || passwordExplicit(cmd) || os.Getenv("RDC_PASSWORD") != "" {
 			pw = fp
 		}
 		return id, pw, args, nil
@@ -53,18 +60,157 @@ func resolveTarget(cmd *cobra.Command, args []string) (peerID, password string, 
 	if err != nil {
 		return "", "", nil, err
 	}
-	if fp := getPasswordFlag(cmd); fp != "" {
+	if fp, err := resolvePasswordFlag(cmd); err != nil {
+		return "", "", nil, err
+	} else if fp != "" || passwordExplicit(cmd) || os.Getenv("RDC_PASSWORD") != "" {
 		pw = fp
 	}
 	return id, pw, args[1:], nil
 }
 
 func getPasswordFlag(cmd *cobra.Command) string {
-	val, _ := cmd.Flags().GetString("password")
-	if val != "" {
-		return val
+	pw, err := resolvePasswordFlag(cmd)
+	if err != nil {
+		return ""
 	}
-	return os.Getenv("RDC_PASSWORD")
+	return pw
+}
+
+// passwordExplicit reports whether the caller explicitly selected a password
+// source with a flag, including an explicitly empty --password.
+func passwordExplicit(cmd *cobra.Command) bool {
+	if flagChanged(cmd, "password") {
+		return true
+	}
+	if flagBoolTrue(cmd, "password-stdin") {
+		return true
+	}
+	return flagChanged(cmd, "password-file")
+}
+
+func resolvePasswordFlag(cmd *cobra.Command) (string, error) {
+	passwordChanged := flagChanged(cmd, "password")
+	stdin := flagBoolTrue(cmd, "password-stdin")
+	fileChanged := flagChanged(cmd, "password-file")
+	sources := 0
+	if passwordChanged {
+		sources++
+	}
+	if stdin {
+		sources++
+	}
+	if fileChanged {
+		sources++
+	}
+	if sources > 1 {
+		return "", usageErrorf("use only one of --password, --password-stdin, or --password-file")
+	}
+	if passwordChanged {
+		val, _ := flagString(cmd, "password")
+		if val == "" {
+			return "", nil
+		}
+		if strings.TrimSpace(val) == "" {
+			return "", usageErrorf("password must not be empty or whitespace")
+		}
+		return val, nil
+	}
+	if stdin {
+		return readPasswordSecret(cmd.InOrStdin(), "--password-stdin")
+	}
+	if fileChanged {
+		path, _ := flagString(cmd, "password-file")
+		if path == "" {
+			return "", usageErrorf("--password-file requires a path")
+		}
+		file, err := openPasswordFile(path)
+		if err != nil {
+			return "", err
+		}
+		defer file.Close()
+		return readPasswordSecret(file, "--password-file")
+	}
+	if env := os.Getenv("RDC_PASSWORD"); env != "" {
+		if strings.TrimSpace(env) == "" {
+			return "", usageErrorf("RDC_PASSWORD must not be empty or whitespace")
+		}
+		return env, nil
+	}
+	return "", nil
+}
+
+func openPasswordFile(path string) (*os.File, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("password-file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, usageErrorf("--password-file must name a regular file")
+	}
+	if info.Size() > maxSecretBytes {
+		return nil, usageErrorf("--password-file exceeds %d bytes", maxSecretBytes)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("password-file: %w", err)
+	}
+	opened, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, fmt.Errorf("password-file: %w", err)
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		file.Close()
+		return nil, usageErrorf("--password-file must name a regular file")
+	}
+	return file, nil
+}
+
+func readPasswordSecret(r io.Reader, source string) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxSecretBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("%s: read failed", source)
+	}
+	if len(data) > maxSecretBytes {
+		return "", usageErrorf("%s exceeds %d bytes", source, maxSecretBytes)
+	}
+	value := trimTrailingNewline(string(data))
+	if strings.TrimSpace(value) == "" {
+		return "", usageErrorf("%s input is empty or whitespace", source)
+	}
+	return value, nil
+}
+
+func trimTrailingNewline(s string) string {
+	if strings.HasSuffix(s, "\r\n") {
+		return s[:len(s)-2]
+	}
+	if strings.HasSuffix(s, "\n") || strings.HasSuffix(s, "\r") {
+		return s[:len(s)-1]
+	}
+	return s
+}
+
+func flagChanged(cmd *cobra.Command, name string) bool {
+	flag := cmd.Flags().Lookup(name)
+	return flag != nil && flag.Changed
+}
+
+func flagBoolTrue(cmd *cobra.Command, name string) bool {
+	flag := cmd.Flags().Lookup(name)
+	if flag == nil || !flag.Changed {
+		return false
+	}
+	val, err := cmd.Flags().GetBool(name)
+	return err == nil && val
+}
+
+func flagString(cmd *cobra.Command, name string) (string, error) {
+	flag := cmd.Flags().Lookup(name)
+	if flag == nil {
+		return "", fmt.Errorf("flag --%s is not defined", name)
+	}
+	return cmd.Flags().GetString(name)
 }
 
 func getOTPFlag(cmd *cobra.Command) string {

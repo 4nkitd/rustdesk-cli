@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -143,17 +144,20 @@ func TestAuthStatusSafetySaveErrors(t *testing.T) {
 		{"auth", "set", "argument-credential-canary"},
 	} {
 		t.Run(args[1], func(t *testing.T) {
+			if runtime.GOOS == "windows" {
+				t.Skip("Unix directory permissions are required to force a save failure")
+			}
 			home := authSafetyHome(t)
 			authSafetyGUI(t, home, "gui-credential-canary")
 			cfg := &config.Config{AccessToken: "config-credential-canary"}
 			if err := cfg.Save(); err != nil {
 				t.Fatal(err)
 			}
-			link := filepath.Join(home, "reflected-credential-canary")
-			if err := os.Symlink(config.Path(), link); err != nil {
-				t.Skipf("symlink unavailable: %v", err)
+			dir := filepath.Dir(config.Path())
+			if err := os.Chmod(dir, 0o500); err != nil {
+				t.Fatal(err)
 			}
-			t.Setenv("RDC_CONFIG", link)
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 			out, err := authSafetyExecute(args...)
 			if err == nil || err.Error() != "auth: could not save config" {
 				t.Fatalf("expected sanitized save error, got %v", err)

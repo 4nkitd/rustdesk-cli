@@ -3,8 +3,10 @@ package cli
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/4nkitd/rustdesk-cli/internal/config"
 	"github.com/4nkitd/rustdesk-cli/internal/hbb"
@@ -15,10 +17,10 @@ func newConnectCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "connect <id|name|tag>",
 		Short: "save machine password and remember it",
-		Args:  exactArgs(1, "usage: rdcli connect <id|name|tag>"),
+		Args:  exactArgs(1, "usage: rdcli connect <id|name|tag> [--password <pw> | --password-stdin | --password-file <path> | --clear]"),
 		RunE:  runConnect,
 	}
-	cmd.Flags().StringP("password", "p", "", "machine password")
+	cmd.Flags().Bool("clear", false, "explicitly clear the saved password (cannot be combined with a password source)")
 	return cmd
 }
 
@@ -43,17 +45,54 @@ func runConnect(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	password, _ := cmd.Flags().GetString("password")
-	if password == "" {
-		password = os.Getenv("RDC_PASSWORD")
+	clear, _ := cmd.Flags().GetBool("clear")
+	var password string
+	if clear {
+		if passwordExplicit(cmd) {
+			return usageErrorf("connect: --clear cannot be combined with --password, --password-stdin, or --password-file")
+		}
+	} else {
+		password, err = resolvePasswordFlag(cmd)
+		if err != nil {
+			return err
+		}
+		if password == "" {
+			password, err = promptPassword(cmd)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	cfg.SetPeersPassword(id, password)
 
 	if err := cfg.Save(); err != nil {
 		return err
 	}
-	fmt.Printf("connected to %s\n", id)
+	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "connected to %s\n", id); err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
 	return nil
+}
+
+func promptPassword(cmd *cobra.Command) (string, error) {
+	in := cmd.InOrStdin()
+	file, ok := in.(*os.File)
+	if !ok || !term.IsTerminal(int(file.Fd())) {
+		return "", usageErrorf("connect: no password provided; use --password, --password-stdin, --password-file, RDC_PASSWORD, or run in a terminal")
+	}
+	if _, err := fmt.Fprint(cmd.ErrOrStderr(), "Password: "); err != nil {
+		return "", fmt.Errorf("connect: write prompt: %w", err)
+	}
+	data, err := term.ReadPassword(int(file.Fd()))
+	_, _ = fmt.Fprintln(cmd.ErrOrStderr())
+	if err != nil {
+		return "", fmt.Errorf("connect: read password: %w", err)
+	}
+	password := string(data)
+	if strings.TrimSpace(password) == "" {
+		return "", usageErrorf("connect: password must not be empty or whitespace")
+	}
+	return password, nil
 }
 
 func runDisconnect(cmd *cobra.Command, args []string) error {
@@ -72,7 +111,9 @@ func runDisconnect(cmd *cobra.Command, args []string) error {
 	if err := cfg.Save(); err != nil {
 		return err
 	}
-	fmt.Printf("disconnected from %s\n", id)
+	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "disconnected from %s\n", id); err != nil {
+		return fmt.Errorf("disconnect: %w", err)
+	}
 	return nil
 }
 
@@ -91,5 +132,6 @@ func dialOpts(cmd *cobra.Command, peerID, password string, connType pb.ConnType)
 		Yes:        isYesFlag(cmd),
 		ConnType:   connType,
 		Timeout:    getTimeoutFlag(cmd),
+		Context:    cmd.Context(),
 	}
 }
