@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -45,11 +46,16 @@ func TestConfigCmdCheckReportsMetadataWithoutContents(t *testing.T) {
 	if err := os.WriteFile(path, []byte("access_token = \""+secret+"\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := fmt.Sprintf("%04o", info.Mode().Perm())
 	out, err := runConfigCmd(t, "config", "check")
 	if err != nil {
 		t.Fatalf("config check failed: %v", err)
 	}
-	for _, want := range []string{"path: " + path, "mode: 0600", "owner:", "status: ok"} {
+	for _, want := range []string{"path: " + path, "mode: " + mode, "owner:", "status: ok"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("config check missing %q:\n%s", want, out)
 		}
@@ -62,7 +68,7 @@ func TestConfigCmdCheckReportsMetadataWithoutContents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config check --json failed: %v", err)
 	}
-	if !strings.Contains(outJSON, `"path"`) || !strings.Contains(outJSON, `"mode":"0600"`) || !strings.Contains(outJSON, `"owner"`) {
+	if !strings.Contains(outJSON, `"path"`) || !strings.Contains(outJSON, `"mode":"`+mode+`"`) || !strings.Contains(outJSON, `"owner"`) {
 		t.Fatalf("config check JSON missing metadata: %s", outJSON)
 	}
 	if strings.Contains(outJSON, secret) {

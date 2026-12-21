@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	pb "github.com/4nkitd/rustdesk-cli/internal/hbb/proto"
@@ -63,6 +64,7 @@ func TestAuth2FATokenServerScope(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			t.Setenv("RDC_CONFIG", filepath.Join(home, "config.toml"))
 			t.Setenv("RDC_SERVER", tc.server)
 			t.Setenv("RDC_TOKEN", tc.envToken)
@@ -71,6 +73,9 @@ func TestAuth2FATokenServerScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			guiDir := filepath.Join(home, ".config", "rustdesk")
+			if runtime.GOOS == "windows" {
+				guiDir = filepath.Join(home, "AppData", "Roaming", "RustDesk")
+			}
 			if err := os.MkdirAll(guiDir, 0o700); err != nil {
 				t.Fatal(err)
 			}

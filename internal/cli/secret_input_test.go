@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -127,7 +128,7 @@ func TestConnectPasswordSources(t *testing.T) {
 			}
 			if info, err := os.Stat(path); err != nil {
 				t.Fatal(err)
-			} else if info.Mode().Perm()&0o077 != 0 {
+			} else if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 				t.Fatalf("saved config permissions = %o", info.Mode().Perm())
 			}
 		})
