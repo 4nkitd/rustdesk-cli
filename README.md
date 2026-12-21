@@ -64,7 +64,7 @@ rdcli -c linux-box sh "whoami"
 rdcli -c home-pc tunnel -L 8080:localhost:80
 ```
 
-Machine refs first match an exact configured ID, then a case-insensitive name substring or tag. Multiple matching peers are an error; use an exact ID. Otherwise, a valid raw RustDesk ID or IP address is accepted.
+Machine refs first match an exact configured ID, then a case-insensitive name substring or tag. Multiple matching peers are an error; use an exact ID. Otherwise, a valid raw RustDesk ID or IP address is accepted. Prefer exact numeric IDs for automation and security-sensitive commands; see the [secure remote-execution playbook](docs/REMOTE_EXECUTION.md).
 
 ## Authentication
 
@@ -148,11 +148,40 @@ Open an interactive PTY without a command. One-shot commands require a POSIX she
 rdcli -c home-pc sh
 rdcli -c linux-box sh "uname -a"
 rdcli -c linux-box sh --command-timeout 30s "exit 7"
+printf 'input\n' | rdcli -c 1234567890 sh --stdin "wc -c"
+rdcli -c 1234567890 sh --cd /srv/app --env MODE=readonly --env 'DOT=a b' "./run.sh </dev/null" </dev/null
 ```
 
 One-shot execution waits for an explicit command-completion marker and returns the remote exit status. Output silence no longer ends a command. `--command-timeout` defaults to 5 minutes after opening the terminal; deprecated `--idle` is ignored. PTY output combines stdout and stderr. Disconnects, terminal errors, and unconfirmed completion return errors.
 
-There are no attach/detach flags. Persistent reattachment is blocked because upstream can create or remap a terminal instead of attaching only to the requested old session. See [compatibility notes](docs/COMPATIBILITY.md#terminal-reattachment).
+One-shot hardening flags:
+
+- `--stdin` forwards local standard input to the remote command, bounded at 1 MiB and forwarded as data (base64/heredoc) rather than interpolated shell code. It is valid only for one-shot commands.
+- `--cd <dir>` runs the command in that remote directory; a failed `cd` or environment setup returns a remote nonzero status instead of continuing elsewhere.
+- `--env KEY=VALUE` is repeatable. Names must be valid POSIX identifiers and values are safely single-quoted; invalid names are rejected.
+
+Interactive mode rejects `--stdin`, `--cd`, and `--env`. Do not combine `--password-stdin` with `sh --stdin`; both read local standard input.
+
+There are no attach/detach flags. Persistent reattachment is blocked because upstream can create or remap a terminal instead of attaching only to the requested old session. See [compatibility notes](docs/COMPATIBILITY.md#terminal-reattachment) and the [secure remote-execution playbook](docs/REMOTE_EXECUTION.md#hardened-one-shot-sh).
+
+### `rdcli exec [flags] -- <command...>`
+
+Fleet one-shot execution across selected peers. Requires Linux/macOS peers with POSIX shell support, like one-shot `sh`; Windows peers are not supported.
+
+```sh
+rdcli exec --target 1234567890 --command-timeout 30s --json -- uname -a
+rdcli exec --tag prod --online --parallel 4 --command-timeout 5m -- uname -a
+```
+
+Select peers with repeatable `--target <ref>`, repeatable `--tag <tag>`, and the `--online` filter (filters tag-selected devices to online peers; at least one `--target` or `--tag` is required). `--parallel N` defaults to 4 and accepts 1–32. `--command-timeout` defaults to 5 minutes. Inherited common flags (server/auth/policy/audit/timeout/JSON) are accepted. Use `--` before the remote command; its args are joined with spaces and executed by the peer's POSIX remote shell. For pipelines, quotes, or redirections, pass the remote command as one single-quoted argument so remote quoting survives local parsing. Peer IDs are never interpolated into shell code.
+
+Results are deterministic and sorted by ID. `--json` emits one object:
+
+```json
+{"version":1,"success":true,"results":[{"id":"1234567890","success":true,"exit_code":0,"output":"...","duration_ms":412}]}
+```
+
+Each result has `id`, `success`, `output`, `duration_ms`, and optional `error`; `exit_code` is present only when the remote shell reported a status (transport/connect/timeout failures omit it). Per-host output is capped at 1 MiB; a host exceeding the cap fails with an output-limit error while other hosts continue. Human mode prints a per-host header and that host's output. Aggregate exit status is 0 when all hosts succeed, 1 if any host fails, returns nonzero, or errors, and 2 for usage errors. Per-host remote exit codes (including 1 or 2) remain in the JSON results. A local timeout or disconnect does not guarantee remote process cancellation, and no hosts are retried automatically. See the [secure remote-execution playbook](docs/REMOTE_EXECUTION.md#fleet-exec).
 
 ### `rdcli screenshot [<ref>] --output <file>`
 
@@ -262,11 +291,28 @@ Online check via the rendezvous server (exit 0 = online, 1 = offline).
 | `--relay` | | Force relay, skip hole punching |
 | `--yes` | | Allow unsigned, unencrypted connections on a trusted network; not deletion/overwrite consent |
 | `--json` | | JSON output for commands that implement it; see below |
+| `--policy <path>` | `RDC_POLICY` | Strict JSON policy (schema v1); violations fail before dialing or mutation |
+| `--audit-log <path>` | `RDC_AUDIT_LOG` | Append JSONL audit log (new files 0600; refuses symlinks, non-regular, or group/other-accessible files) |
 | `--timeout <duration>` | | Connect timeout (default 10s). Downloads also abort after this long without peer data, but never sooner than 60s, the longest the RustDesk client waits |
+
+## Policy and audit
+
+Global flags constrain and record commands:
+
+| Flag | Env | Description |
+|---|---|---|
+| `--policy <path>` | `RDC_POLICY` | Strict JSON policy, schema version 1 |
+| `--audit-log <path>` | `RDC_AUDIT_LOG` | Append JSONL audit records |
+
+A policy is strict JSON with `version: 1`, `allowed_servers`, `allowed_peers`, `allowed_tags`, `read_only`, and `allow_*` booleans: `allow_exec`, `allow_tunnel`, `allow_copy`, `allow_file_mutation`, `allow_screenshot`, `allow_clipboard_get`, `allow_clipboard_set`, `allow_config_write`, and `allow_insecure`. `allow_insecure` defaults to `false`; all other `allow_*` flags default to `true`. Allowlist arrays, when present, must be non-empty. `read_only` denies `exec`, `tunnel`, `copy`, file mutation, `clipboard_set`, and config writes; read commands (`ls`, `ping`, `info`/`doctor`, `devices`, `tag ls`) remain allowed subject to server/peer policy and are audited.
+
+`allowed_servers` restricts the rendezvous server and, when `api_server`/`api_username`/`api_password` are configured, the API server host:port (include its explicit default port such as `:443` or `:80` when a server allowlist is active). `allowed_tags` evaluates local config tags; `exec --tag` selects devices from the local/address-book source, so a tag present only in the address book does not satisfy `allowed_tags` unless the peer is in `allowed_peers` or locally tagged. `import-gui` preflights every imported/migrated ID against the original config and rejects the whole import before mutation if policy would be violated. Policy violations fail before dialing or mutating anything; `info`/`doctor` policy denials report code `policy_denied` with exit 1.
+
+Audit logs append JSONL records shaped `{"version":1,"time":"...","action":"...","outcome":"..."}` with optional `peer_id`, `server`, `exit_code`, `error`, and `duration_ms`. Action commands write a `started` record before dialing/mutating and a completion record (`success`, `failure`, or `denied`) afterward; an invalid/unwritable audit path aborts before the action. New logs are created with mode `0600`; existing logs must also be private (group/other bits are rejected with a `chmod 600` remediation), and symlinks or non-regular files are refused. Records omit secrets (including short, escaped, file/stdin, and GUI-fallback values) while sanitizing control characters. See the [secure remote-execution playbook](docs/REMOTE_EXECUTION.md#policy-and-audit) for schemas, examples, and SSH, staging, and fleet procedures.
 
 ## JSON output
 
-Commands with structured output (`devices`, `devices search`, `tag ls`, `ping`, `ls`, `cp`, `mkdir`/`rm`/`rename`, `screenshot`, `clipboard`, `info`/`doctor`, `auth status`, `version`, `config check`) emit JSON on stdout with `--json`. `version --json` includes schema version, CLI version, Go version, OS, and architecture. `auth status` uses schema version 2 with credential-presence metadata only. Commands that route failures through the shared error path emit `{"version":1,"success":false,"error":"..."}` on stdout as well as the human message on stderr and a nonzero exit; command-specific failure schemas retain their operation/success/error fields. An offline `ping` is a normal probe result (exit 1) with no error object. If writing JSON itself fails, output can be partial and the write error is reported on stderr.
+Commands with structured output (`devices`, `devices search`, `tag ls`, `ping`, `ls`, `cp`, `mkdir`/`rm`/`rename`, `screenshot`, `clipboard`, `info`/`doctor`, `exec`, `auth status`, `version`, `config check`) emit JSON on stdout with `--json`. `version --json` includes schema version, CLI version, Go version, OS, and architecture. `auth status` uses schema version 2 with credential-presence metadata only. Commands that route failures through the shared error path emit `{"version":1,"success":false,"error":"..."}` on stdout as well as the human message on stderr and a nonzero exit; command-specific failure schemas retain their operation/success/error fields. An offline `ping` is a normal probe result (exit 1) with no error object. `exec --json` emits its results object with `success:false` and aggregate exit 1 when any host fails. If writing JSON itself fails, output can be partial and the write error is reported on stderr.
 
 The flag is inherited by other commands, but that does not mean every command implements JSON output. `sh` emits terminal output and `tunnel --once` pipes bytes. `cp` progress and completion go to stderr; `--json` adds a summary object on stdout.
 
@@ -313,13 +359,14 @@ name = "home-pc"
 | 1 | Runtime / auth / network error |
 | 2 | Usage error |
 
-Confirmed remote shell exit statuses are returned as-is, including 1 or 2. A shell's nonzero exit can therefore overlap the CLI error codes above. Transport failure or unconfirmed command completion is an error, not successful shell completion.
+Confirmed remote shell exit statuses are returned as-is, including 1 or 2. A shell's nonzero exit can therefore overlap the CLI error codes above. `exec` aggregates to 0 (all hosts succeeded), 1 (any failure, nonzero exit, or error), or 2 (usage); inspect `results[].exit_code` for per-host status. Transport failure or unconfirmed command completion is an error, not successful shell completion. A local timeout or disconnect does not guarantee remote process cancellation.
 
 ## Limitations
 
 - Full video/audio streaming remains deferred. Screenshot capture and explicit text clipboard commands do not provide continuous screen sharing or clipboard synchronization.
 - Direct hole punching uses TCP. Some peers need relay fallback, which depends on relay availability, authentication, and network access. `--relay` forces a relay attempt, not a successful connection.
-- Terminal sessions require advertised terminal support and permission. One-shot commands support Linux/macOS POSIX shells only. No persistent attach/detach is implemented.
+- Terminal sessions require advertised terminal support and permission. One-shot `sh`/`exec` commands support Linux/macOS POSIX shells only. One-shot `sh --stdin` is supported and bounded to 1 MiB; interactive mode rejects `--stdin`, `--cd`, and `--env`. No persistent attach/detach is implemented.
+- Local timeouts and disconnects do not guarantee remote process cancellation. `exec` and `sh --command-timeout` bound waiting for completion, not remote execution. See the [secure remote-execution playbook](docs/REMOTE_EXECUTION.md).
 - Windows release binaries are smoke-tested natively; downloads fail closed where ownership checks are unavailable, and one-shot `sh` / `tunnel --once` remain unsupported on Windows.
 - **Public server needs a login token** — same as the official client since RustDesk enabled mandatory login.
 - **Not affiliated with RustDesk.** An independent, clean-room-ish port of the wire protocol (see License).
@@ -359,10 +406,13 @@ Security changes reject invalid signed peer identities even with `--yes`, confin
 
 The GitHub Actions release matrix targets Linux, macOS, and Windows on amd64 and arm64 for `v*` tags. Windows artifacts use the `.exe` suffix; their download ownership checks remain fail-closed and one-shot `sh`/`tunnel --once` remain unsupported.
 
+Features documented for `exec`, hardened one-shot `sh`, policy, and audit are unreleased source changes after v0.3.0; no newer release is claimed. The secure playbook describes their source interface and does not claim live-peer interoperability.
+
 ### Verification status
 
 `go vet` and the full race suite pass on macOS arm64 with Go 1.27.5. GitHub Actions runs Linux amd64 and macOS arm64 race suites, Windows amd64/arm64 CLI/config/entrypoint tests, `go vet`, and smoke tests; all six native build/smoke jobs and the v0.3.0 publication job passed. All seven checksummed assets verified after download, the downloaded macOS arm64 binary reports `rdcli v0.3.0` (`version --json` shows Go 1.27.5), and the Windows assets are native PE32+ console executables. See [release evidence](docs/VERIFICATION.md#published-v030-evidence-2026-12-21). The approved live peer remained offline, so no live interoperability result is claimed. Source inspection, generated messages, and mock tests do not establish real-peer compatibility. Transfer resume and persisted recovery are unavailable, and terminal attach/detach remains blocked in [ROADMAP.md](ROADMAP.md).
 
+- [Secure remote-execution playbook](docs/REMOTE_EXECUTION.md) covers exact-ID selection, policy and audit, hardened `sh`, SSH `ProxyCommand`, staged uploads, fleet execution, and secret handling; it is source-researched, not live-peer interoperability evidence.
 - [Compatibility research](docs/COMPATIBILITY.md) records upstream version gates and protocol limits, not live test results.
 - [Verification runbook and release evidence](docs/VERIFICATION.md) separates passing local/release checks from blocked live tests.
 - [Release procedure](docs/RELEASING.md) covers CI gates, artifacts, and publication.

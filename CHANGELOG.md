@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.4.0
+
+Adds the fleet execution, hardened one-shot shell, policy, and audit surface documented in [docs/REMOTE_EXECUTION.md](docs/REMOTE_EXECUTION.md). Local `go vet` and the race suite pass on macOS arm64 with Go 1.27.5; CI runs Linux/macOS race suites, Windows CLI/config/entrypoint tests, and native builds/smoke tests for all six artifacts. No live-peer interoperability is claimed.
+
+### Added
+
+- `rdcli exec [flags] -- <command...>` for fleet one-shot execution: repeatable `--target <ref>` and `--tag <tag>`, `--online`, `--parallel N` (default 4, range 1–32), and `--command-timeout` (default 5m). Command args are joined with spaces and run by the peer's POSIX shell on Linux/macOS peers; peer IDs are never interpolated into shell code. Results are deterministic and sorted by ID, per-host output is capped at 1 MiB, and `--json` emits `{version:1,success,results:[{id,success,exit_code?,output,error?,duration_ms}]}` (`exit_code` omitted for transport/connect/non-remote failures). Aggregate exits are 0 (all succeeded), 1 (any failure/nonzero/error), or 2 (usage).
+- Hardened one-shot `sh` flags: `--stdin` (bounded 1 MiB; data forwarded via multiline base64/heredoc so no large shell argument or overlong PTY line is used), `--cd <dir>`, and repeatable `--env KEY=VALUE` (POSIX identifier validation, safely single-quoted and scoped to the remote command so wrapper variables cannot be overwritten). Failed `cd`/environment setup returns remote nonzero status. Interactive mode rejects these flags; Windows one-shot remains rejected; stdin is one-shot only.
+- Global `--policy <path>` / `RDC_POLICY` strict JSON policy schema version 1 with `allowed_servers`, `allowed_peers`, `allowed_tags`, `read_only`, and `allow_*` gates (`allow_exec`, `allow_tunnel`, `allow_copy`, `allow_file_mutation`, `allow_screenshot`, `allow_clipboard_get`, `allow_clipboard_set`, `allow_config_write`, `allow_insecure`). `allow_insecure` defaults false; other `allow_*` gates default true. `read_only` denies exec, tunnel, copy, file mutation, clipboard set, and config writes.
+- Global `--audit-log <path>` / `RDC_AUDIT_LOG` JSONL audit records with `version:1`, `time`, `action`, `outcome`, and optional `peer_id`, `server`, `exit_code`, `error`, and `duration_ms`.
+
+### Security
+
+- Policy violations fail before any dial or remote mutation; `allow_insecure` defaults false. `import-gui` preflights every imported/migrated ID against the original config before mutation; discovery paths check API-server policy and filter denied peers before probes; `info`/`doctor` report policy denials as `policy_denied` (exit 1). Policy is cached per command to avoid mid-run version drift.
+- Audit logs write a `started` record before dial/mutation and a completion record afterward (per-host promptly in `exec`); invalid/unwritable/too-open/symlink audit paths abort before the action. New logs use mode `0600` append, refuse symlinks/non-regular files or group/other bits, and redact short, escaped, password-file/stdin, and GUI-fallback secrets with control-character sanitization. Read commands are audited too.
+- `exec` never interpolates peer IDs into shell code and bounds each host's buffered output at 1 MiB; `sh --env` applies assignments only to the remote command (wrapping variables cannot be overwritten), and `sh --stdin` uses a bounded multiline heredoc transport to avoid argument/PTY line limits.
+- Remote-execution playbook documents exact numeric IDs, dedicated SSH `ProxyCommand` configs and known_hosts, protected files, clearing inherited `RDC_*` variables, no `--yes`, no `StrictHostKeyChecking=no`, private job staging, hash verification, and no automatic retries on uncertain outcomes.
+
+### Testing
+
+- Added coverage for `exec` selection/sorting/parallel bounds/JSON schema and aggregate exits, ID non-interpolation, bounded output and prompt per-host audit records, `sh` stdin full-limit local-shell round-trip/env-hijack resistance/env validation/cd failures/interactive rejection, policy denials before dial/mutation (including import-gui and discovery paths), policy caching, diagnostics `policy_denied`, and audit log mode/fail-closed preflight/symlink/redaction/coverage behavior.
+- Playbook examples were checked statically (including the `jq` validation filter); no live-peer interoperability was tested.
+
+### Docs
+
+- Added [docs/REMOTE_EXECUTION.md](docs/REMOTE_EXECUTION.md) with the secure playbook for SSH `ProxyCommand`, staged uploads, validated fleet execution, policy/audit examples, and OTP/secret guidance.
+- Updated README with `exec`, hardened `sh` options, policy/audit common flags and JSON behavior, updated one-shot stdin/Windows limitations, and explicit source-research vs live-test boundaries.
+
 ## v0.3.0
 
 Local `go vet` and the race-enabled test suite pass on macOS arm64 with Go 1.27.5, and the tree cross-compiles for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64 and freebsd/amd64. Release CI builds and smoke-tests native Windows binaries and runs the CLI/config/entrypoint tests under Windows; Windows download ownership checks remain fail-closed and one-shot `sh`/`tunnel --once` remain unsupported. No live-peer interoperability is claimed for these changes.

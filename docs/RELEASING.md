@@ -85,7 +85,7 @@ approval, with a clean checkout of the reviewed commit on `main`.
    Windows. Confirm Actions is enabled and all six runner labels are available
    to the repository. The workflow requires the repository's `GITHUB_TOKEN` to have
    `contents: write` in the publication job. No personal access token is needed.
-2. Choose an unused version, such as `v0.3.0` or `v0.3.0-rc.1`. The accepted tag
+2. Choose an unused version, such as `v0.4.0` or `v0.4.0-rc.1`. The accepted tag
    format is `vMAJOR.MINOR.PATCH` with an optional hyphenated prerelease suffix.
    Replace the example value below with the approved version.
 
@@ -93,7 +93,7 @@ approval, with a clean checkout of the reviewed commit on `main`.
    git switch main
    git pull --ff-only origin main
    test -z "$(git status --porcelain)"
-   VERSION=v0.3.0
+   VERSION=v0.4.0
    git log -1 --oneline
    git ls-remote --tags origin "refs/tags/$VERSION"
    ```
