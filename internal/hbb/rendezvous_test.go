@@ -78,16 +78,28 @@ func TestPunchSuccess(t *testing.T) {
 func TestCheckOnline(t *testing.T) {
 	// hbbs layout: OnlineRequest is served on the TCP listener at port-1
 	// relative to the rendezvous port (21115 vs 21116).
-	base, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("base listen failed: %v", err)
+	var listener net.Listener
+	var serverPort int
+	for attempt := 0; attempt < 20; attempt++ {
+		base, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := base.Addr().(*net.TCPAddr).Port
+		if port <= 1 {
+			base.Close()
+			continue
+		}
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port-1))
+		base.Close()
+		if err != nil {
+			continue
+		}
+		listener, serverPort = ln, port
+		break
 	}
-	serverPort := base.Addr().(*net.TCPAddr).Port
-	base.Close()
-
-	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", serverPort-1))
-	if err != nil {
-		t.Fatalf("Listen failed: %v", err)
+	if listener == nil {
+		t.Fatal("could not bind adjacent online-status ports")
 	}
 	defer listener.Close()
 	serverAddr := fmt.Sprintf("127.0.0.1:%d", serverPort)
