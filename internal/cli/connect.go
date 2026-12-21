@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -34,7 +35,15 @@ func newDisconnectCmd() *cobra.Command {
 	return cmd
 }
 
-func runConnect(cmd *cobra.Command, args []string) error {
+func runConnect(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	var peerID string
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "connect", PeerID: peerID, Server: getServerFlag(cmd)}, err)
+	}()
+	if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
+		return err
+	}
 	ref := args[0]
 	cfg, err := config.Load()
 	if err != nil {
@@ -43,6 +52,10 @@ func runConnect(cmd *cobra.Command, args []string) error {
 
 	id, _, err := ResolveRef(cfg, ref)
 	if err != nil {
+		return err
+	}
+	peerID = id
+	if err := enforcePolicyTarget(cmd, cfg, id, getServerFlag(cmd)); err != nil {
 		return err
 	}
 	clear, _ := cmd.Flags().GetBool("clear")
@@ -62,6 +75,9 @@ func runConnect(cmd *cobra.Command, args []string) error {
 				return err
 			}
 		}
+	}
+	if err := beginAudit(cmd, AuditEvent{Action: "connect", PeerID: id, Server: getServerFlag(cmd)}); err != nil {
+		return err
 	}
 	cfg.SetPeersPassword(id, password)
 
@@ -92,10 +108,19 @@ func promptPassword(cmd *cobra.Command) (string, error) {
 	if strings.TrimSpace(password) == "" {
 		return "", usageErrorf("connect: password must not be empty or whitespace")
 	}
+	registerAuditSecret(cmd, password)
 	return password, nil
 }
 
-func runDisconnect(cmd *cobra.Command, args []string) error {
+func runDisconnect(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	var peerID string
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "disconnect", PeerID: peerID, Server: getServerFlag(cmd)}, err)
+	}()
+	if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
+		return err
+	}
 	ref := args[0]
 	cfg, err := config.Load()
 	if err != nil {
@@ -104,6 +129,13 @@ func runDisconnect(cmd *cobra.Command, args []string) error {
 
 	id, _, err := ResolveRef(cfg, ref)
 	if err != nil {
+		return err
+	}
+	peerID = id
+	if err := enforcePolicyTarget(cmd, cfg, id, getServerFlag(cmd)); err != nil {
+		return err
+	}
+	if err := beginAudit(cmd, AuditEvent{Action: "disconnect", PeerID: id, Server: getServerFlag(cmd)}); err != nil {
 		return err
 	}
 	cfg.SetPeersPassword(id, "")
@@ -117,7 +149,12 @@ func runDisconnect(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func dialOpts(cmd *cobra.Command, peerID, password string, connType pb.ConnType) hbb.DialOpts {
+func dialOptsChecked(cmd *cobra.Command, peerID, password string, connType pb.ConnType) (hbb.DialOpts, error) {
+	if isYesFlag(cmd) {
+		if err := enforcePolicyOperation(cmd, "insecure"); err != nil {
+			return hbb.DialOpts{}, err
+		}
+	}
 	if password == "" {
 		password = getPasswordFlag(cmd)
 	}
@@ -133,5 +170,13 @@ func dialOpts(cmd *cobra.Command, peerID, password string, connType pb.ConnType)
 		ConnType:   connType,
 		Timeout:    getTimeoutFlag(cmd),
 		Context:    cmd.Context(),
+	}, nil
+}
+
+func dialOpts(cmd *cobra.Command, peerID, password string, connType pb.ConnType) hbb.DialOpts {
+	opts, err := dialOptsChecked(cmd, peerID, password, connType)
+	if err != nil {
+		opts.Yes = false
 	}
+	return opts
 }

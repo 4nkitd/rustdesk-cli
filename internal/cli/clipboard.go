@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -32,15 +33,30 @@ func newClipboardCmd() *cobra.Command {
 }
 
 func runClipboardGet(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	var peerID string
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "clipboard_get", PeerID: peerID, Server: getServerFlag(cmd)}, err)
+	}()
 	defer func() { err = emitJSONError(cmd, err) }()
 	peerID, password, rest, err := resolveTarget(cmd, args)
 	if err != nil {
 		return err
 	}
+	if err := enforcePolicyOperation(cmd, "clipboard_get"); err != nil {
+		return err
+	}
 	if len(rest) != 0 {
 		return usageErrorf("usage: rdcli clipboard get [<ref>]")
 	}
-	clip, err := hbb.NewClipboard(dialOpts(cmd, peerID, password, pb.ConnType_DEFAULT_CONN))
+	if err := beginAudit(cmd, AuditEvent{Action: "clipboard_get", PeerID: peerID, Server: getServerFlag(cmd)}); err != nil {
+		return err
+	}
+	opts, err := dialOptsChecked(cmd, peerID, password, pb.ConnType_DEFAULT_CONN)
+	if err != nil {
+		return err
+	}
+	clip, err := hbb.NewClipboard(opts)
 	if err != nil {
 		return err
 	}
@@ -64,9 +80,17 @@ func writeClipboardGet(cmd *cobra.Command, text string) error {
 }
 
 func runClipboardSet(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	var peerID string
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "clipboard_set", PeerID: peerID, Server: getServerFlag(cmd)}, err)
+	}()
 	defer func() { err = emitJSONError(cmd, err) }()
 	peerID, password, rest, err := resolveTarget(cmd, args)
 	if err != nil {
+		return err
+	}
+	if err := enforcePolicyOperation(cmd, "clipboard_set"); err != nil {
 		return err
 	}
 	stdin, _ := cmd.Flags().GetBool("stdin")
@@ -74,7 +98,14 @@ func runClipboardSet(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	clip, err := hbb.NewClipboard(dialOpts(cmd, peerID, password, pb.ConnType_DEFAULT_CONN))
+	if err := beginAudit(cmd, AuditEvent{Action: "clipboard_set", PeerID: peerID, Server: getServerFlag(cmd)}); err != nil {
+		return err
+	}
+	opts, err := dialOptsChecked(cmd, peerID, password, pb.ConnType_DEFAULT_CONN)
+	if err != nil {
+		return err
+	}
+	clip, err := hbb.NewClipboard(opts)
 	if err != nil {
 		return err
 	}

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/4nkitd/rustdesk-cli/internal/hbb"
 
@@ -181,7 +182,17 @@ func forwardBanner(addr net.Addr, spec forwardSpec) string {
 	return fmt.Sprintf("listening on %s, forwarding to %s:%d\n", addr, spec.host, spec.port)
 }
 
-func runTunnel(cmd *cobra.Command, args []string) error {
+func runTunnel(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	var peerID string
+	startLogged := false
+	defer func() {
+		event := AuditEvent{Action: "tunnel_finish", PeerID: peerID, Server: getServerFlag(cmd)}
+		if !startLogged {
+			event.Action = "tunnel_start"
+		}
+		err = finishAudit(cmd, started, event, err)
+	}()
 	peerID, password, remArgs, err := resolveTarget(cmd, args)
 	if err != nil {
 		return err
@@ -189,14 +200,24 @@ func runTunnel(cmd *cobra.Command, args []string) error {
 	if len(remArgs) > 0 {
 		return usageErrorf("unexpected arguments: %v", remArgs)
 	}
+	if err := enforcePolicyOperation(cmd, "tunnel"); err != nil {
+		return err
+	}
 	cfg, err := tunnelConfigFromFlags(cmd)
 	if err != nil {
 		return err
 	}
 	ctx, stop := signalContext(cmd.Context())
 	defer stop()
-	opts := dialOpts(cmd, peerID, password, pb.ConnType_PORT_FORWARD)
+	opts, err := dialOptsChecked(cmd, peerID, password, pb.ConnType_PORT_FORWARD)
+	if err != nil {
+		return err
+	}
 	opts.Context = ctx
+	if err := beginAudit(cmd, AuditEvent{Action: "tunnel_start", PeerID: peerID, Server: getServerFlag(cmd)}); err != nil {
+		return err
+	}
+	startLogged = true
 
 	if cfg.once {
 		return runTunnelOnce(ctx, opts, cfg.specs[0])

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -41,6 +42,11 @@ func newScreenshotCmd() *cobra.Command {
 }
 
 func runScreenshot(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	var peerID string
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "screenshot", PeerID: peerID, Server: getServerFlag(cmd)}, err)
+	}()
 	defer func() { err = emitJSONError(cmd, err) }()
 	output, _ := cmd.Flags().GetString("output")
 	if strings.TrimSpace(output) == "" || output == "-" {
@@ -54,16 +60,26 @@ func runScreenshot(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := enforcePolicyOperation(cmd, "screenshot"); err != nil {
+		return err
+	}
 	if len(remArgs) != 0 {
 		return usageErrorf("usage: rdcli screenshot [<ref>] --output <file>")
 	}
 	overwrite, _ := cmd.Flags().GetBool("overwrite")
+	if err := beginAudit(cmd, AuditEvent{Action: "screenshot", PeerID: peerID, Server: getServerFlag(cmd)}); err != nil {
+		return err
+	}
 	root, name, err := screenshotOutputRoot(output, overwrite)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	shot, err := hbb.TakeScreenshot(dialOpts(cmd, peerID, password, pb.ConnType_DEFAULT_CONN), display)
+	opts, err := dialOptsChecked(cmd, peerID, password, pb.ConnType_DEFAULT_CONN)
+	if err != nil {
+		return err
+	}
+	shot, err := hbb.TakeScreenshot(opts, display)
 	if err != nil {
 		return err
 	}

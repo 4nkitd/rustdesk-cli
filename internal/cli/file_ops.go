@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -58,11 +59,19 @@ func newRenameCmd() *cobra.Command {
 	return cmd
 }
 
-func runFileMutation(cmd *cobra.Command, args []string) error {
+func runFileMutation(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	var peerID string
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: cmd.Name(), PeerID: peerID, Server: getServerFlag(cmd)}, err)
+	}()
 	result := fileOperationJSON{Version: 1, Operation: cmd.Name()}
 	fail := func(err error) error { return fileOperationError(cmd, result, err) }
 	peerID, password, remArgs, err := resolveTarget(cmd, args)
 	if err != nil {
+		return fail(err)
+	}
+	if err := enforcePolicyOperation(cmd, "file_mutation"); err != nil {
 		return fail(err)
 	}
 	wantArgs := 1
@@ -93,7 +102,13 @@ func runFileMutation(cmd *cobra.Command, args []string) error {
 			return fail(usageErrorf("deletion requires --confirm-delete or --force; --yes only permits insecure transport"))
 		}
 	}
-	opts := dialOpts(cmd, peerID, password, pb.ConnType_FILE_TRANSFER)
+	if err := beginAudit(cmd, AuditEvent{Action: cmd.Name(), PeerID: peerID, Server: getServerFlag(cmd)}); err != nil {
+		return fail(err)
+	}
+	opts, err := dialOptsChecked(cmd, peerID, password, pb.ConnType_FILE_TRANSFER)
+	if err != nil {
+		return fail(err)
+	}
 	ft, err := hbb.NewFileOperations(opts)
 	if err != nil {
 		return fail(err)

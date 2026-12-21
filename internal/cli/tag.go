@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/4nkitd/rustdesk-cli/internal/config"
@@ -41,9 +41,17 @@ func newTagCmd() *cobra.Command {
 	return cmd
 }
 
-func runTagAdd(cmd *cobra.Command, args []string) error {
+func runTagAdd(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	var peerID string
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "tag_add", PeerID: peerID, Server: getServerFlag(cmd)}, err)
+	}()
 	if len(args) != 2 {
 		return usageErrorf("usage: rdcli tag add <id> <tag>")
+	}
+	if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
+		return err
 	}
 	ref, tag := args[0], args[1]
 	if err := validateTag(tag); err != nil {
@@ -51,55 +59,71 @@ func runTagAdd(cmd *cobra.Command, args []string) error {
 	}
 	cfg, err := config.Load()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "tag add: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("tag add: %w", err)
 	}
 	id, _, err := ResolveRef(cfg, ref)
 	if err != nil {
 		return fmt.Errorf("tag add: %w", err)
 	}
+	peerID = id
+	if err := enforcePolicyTarget(cmd, cfg, id, getServerFlag(cmd)); err != nil {
+		return err
+	}
+	if err := enforcePolicyAPIServer(cmd, cfg.APIServer); err != nil {
+		return err
+	}
+	if err := beginAudit(cmd, AuditEvent{Action: "tag_add", PeerID: peerID, Server: getServerFlag(cmd)}); err != nil {
+		return err
+	}
 	src, err := hbb.NewDeviceSource(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "tag add: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("tag add: %w", err)
 	}
 	if err := src.AddTag(id, tag); err != nil {
-		fmt.Fprintf(os.Stderr, "tag add: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("tag add: %w", err)
 	}
 	fmt.Printf("added tag %q to %s\n", tag, id)
 	return nil
 }
 
-func runTagRm(cmd *cobra.Command, args []string) error {
+func runTagRm(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	var peerID string
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "tag_rm", PeerID: peerID, Server: getServerFlag(cmd)}, err)
+	}()
 	if len(args) != 2 {
 		return usageErrorf("usage: rdcli tag rm <id> <tag>")
+	}
+	if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
+		return err
 	}
 	ref, tag := args[0], args[1]
 	cfg, err := config.Load()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "tag rm: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("tag rm: %w", err)
 	}
 	id, _, err := ResolveRef(cfg, ref)
 	if err != nil {
 		return fmt.Errorf("tag rm: %w", err)
 	}
+	peerID = id
+	if err := enforcePolicyTarget(cmd, cfg, id, getServerFlag(cmd)); err != nil {
+		return err
+	}
+	if err := enforcePolicyAPIServer(cmd, cfg.APIServer); err != nil {
+		return err
+	}
+	if err := beginAudit(cmd, AuditEvent{Action: "tag_rm", PeerID: peerID, Server: getServerFlag(cmd)}); err != nil {
+		return err
+	}
 	src, err := hbb.NewDeviceSource(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "tag rm: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("tag rm: %w", err)
 	}
 	had := slices.Contains(src.Tags(id), tag)
 	if err := src.RemoveTag(id, tag); err != nil {
-		fmt.Fprintf(os.Stderr, "tag rm: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("tag rm: %w", err)
 	}
 	out := cmd.OutOrStdout()
 	if had {
@@ -118,15 +142,29 @@ func runTagRm(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func runTagLs(cmd *cobra.Command, args []string) error {
+func runTagLs(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	var peerID string
+	server := ""
+	defer func() {
+		if server == "" {
+			server = getServerFlag(cmd)
+		}
+		err = finishAudit(cmd, started, AuditEvent{Action: "tag_ls", PeerID: peerID, Server: server}, err)
+	}()
 	if len(args) > 1 {
 		return usageErrorf("usage: rdcli tag ls [id]")
 	}
 	cfg, err := config.Load()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "tag ls: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("tag ls: %w", err)
+	}
+	server = resolveServer(cmd, cfg)
+	if err := enforcePolicyServer(cmd, server); err != nil {
+		return fmt.Errorf("tag ls: %w", err)
+	}
+	if err := enforcePolicyAPIServer(cmd, cfg.APIServer); err != nil {
+		return fmt.Errorf("tag ls: %w", err)
 	}
 	var id string
 	if len(args) == 1 {
@@ -134,12 +172,17 @@ func runTagLs(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return fmt.Errorf("tag ls: %w", err)
 		}
+		peerID = id
+		if err := enforcePolicyTarget(cmd, cfg, id, server); err != nil {
+			return fmt.Errorf("tag ls: %w", err)
+		}
+	}
+	if err := beginAudit(cmd, AuditEvent{Action: "tag_ls", PeerID: peerID, Server: server}); err != nil {
+		return fmt.Errorf("tag ls: %w", err)
 	}
 	src, err := hbb.NewDeviceSource(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "tag ls: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("tag ls: %w", err)
 	}
 	wrote := func(err error) error {
 		if err != nil {
@@ -157,21 +200,27 @@ func runTagLs(cmd *cobra.Command, args []string) error {
 	}
 	devs, err := src.List()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "tag ls: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("tag ls: %w", err)
+	}
+	ids := make([]string, 0, len(devs))
+	for _, d := range devs {
+		ids = append(ids, d.ID)
+	}
+	allowedIDs, err := filterPolicyPeers(cmd, cfg, ids)
+	if err != nil {
+		return fmt.Errorf("tag ls: %w", err)
 	}
 	all := map[string][]string{}
-	for _, d := range devs {
-		tags := sortedCopy(src.Tags(d.ID))
+	for _, deviceID := range allowedIDs {
+		tags := sortedCopy(src.Tags(deviceID))
 		if len(tags) > 0 {
-			all[d.ID] = tags
+			all[deviceID] = tags
 		}
 	}
 	if isJSONFlag(cmd) {
 		return wrote(printJSONTags(cmd.OutOrStdout(), all))
 	}
-	ids := make([]string, 0, len(all))
+	ids = make([]string, 0, len(all))
 	for id := range all {
 		ids = append(ids, id)
 	}

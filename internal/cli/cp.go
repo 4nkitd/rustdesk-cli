@@ -44,10 +44,18 @@ func newCpCmd() *cobra.Command {
 }
 
 func runCp(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	var peerID string
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "cp", PeerID: peerID, Server: getServerFlag(cmd)}, err)
+	}()
 	defer func() { err = emitJSONError(cmd, err) }()
 
 	peerID, password, remArgs, err := resolveTarget(cmd, args)
 	if err != nil {
+		return err
+	}
+	if err := enforcePolicyOperation(cmd, "copy"); err != nil {
 		return err
 	}
 	if len(remArgs) != 2 {
@@ -87,9 +95,15 @@ func runCp(cmd *cobra.Command, args []string) (err error) {
 		directionName = "down"
 	}
 
+	if err := beginAudit(cmd, AuditEvent{Action: "cp", PeerID: peerID, Server: getServerFlag(cmd)}); err != nil {
+		return err
+	}
 	ctx, stop := signalContext(cmd.Context())
 	defer stop()
-	opts := dialOpts(cmd, peerID, password, pb.ConnType_FILE_TRANSFER)
+	opts, err := dialOptsChecked(cmd, peerID, password, pb.ConnType_FILE_TRANSFER)
+	if err != nil {
+		return err
+	}
 	opts.Context = ctx
 	remoteDir := dst
 	if !up {

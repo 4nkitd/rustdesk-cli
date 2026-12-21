@@ -37,7 +37,12 @@ func newLsCmd() *cobra.Command {
 	return cmd
 }
 
-func runLs(cmd *cobra.Command, args []string) error {
+func runLs(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	var peerID string
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "ls", PeerID: peerID, Server: getServerFlag(cmd)}, err)
+	}()
 	result := fileOperationJSON{Operation: "ls"}
 	fail := func(err error) error { return fileOperationError(cmd, result, err) }
 	peerID, password, remArgs, err := resolveTarget(cmd, args)
@@ -52,7 +57,13 @@ func runLs(cmd *cobra.Command, args []string) error {
 		remotePath = remArgs[0]
 	}
 	result.Path = remotePath
-	opts := dialOpts(cmd, peerID, password, pb.ConnType_FILE_TRANSFER)
+	if err := beginAudit(cmd, AuditEvent{Action: "ls", PeerID: peerID, Server: getServerFlag(cmd)}); err != nil {
+		return fail(err)
+	}
+	opts, err := dialOptsChecked(cmd, peerID, password, pb.ConnType_FILE_TRANSFER)
+	if err != nil {
+		return fail(err)
+	}
 	all, _ := cmd.Flags().GetBool("all")
 	dir, err := hbb.ReadDirWithHidden(opts, remotePath, all)
 	if err != nil {

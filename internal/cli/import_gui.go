@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/4nkitd/rustdesk-cli/internal/config"
@@ -25,34 +26,42 @@ func newImportGuiCmd() *cobra.Command {
 	return cmd
 }
 
-func runImport(cmd *cobra.Command, args []string) error {
+func runImport(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "import_gui"}, err)
+	}()
 	if len(args) != 0 {
 		return usageErrorf("usage: rdcli import-gui [--source <path>] [--force]")
+	}
+	if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
+		return err
 	}
 
 	force, _ := cmd.Flags().GetBool("force")
 	srcDir, err := resolveSourceDir(cmd)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "import-gui: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("import-gui: %w", err)
 	}
 
 	cfg, err := config.Load()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "import-gui: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("import-gui: %w", err)
 	}
 
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "import-gui: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("import-gui: %w", err)
 	}
 
-	importedCount := 0
+	type importItem struct {
+		id       string
+		password string
+		name     string
+		info     map[string]string
+		stale    string
+	}
+	var items []importItem
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".toml") {
 			continue
@@ -63,7 +72,36 @@ func runImport(cmd *cobra.Command, args []string) error {
 		if err != nil || id == "" {
 			continue
 		}
-		if stale := strings.TrimSuffix(entry.Name(), ".toml"); stale != id {
+		items = append(items, importItem{
+			id:       id,
+			password: password,
+			name:     name,
+			info:     info,
+			stale:    strings.TrimSuffix(entry.Name(), ".toml"),
+		})
+	}
+
+	server := getServerFlag(cmd)
+	for _, item := range items {
+		if err := enforcePolicyTarget(cmd, cfg, item.id, server); err != nil {
+			return fmt.Errorf("import-gui: %w", err)
+		}
+		if item.stale != item.id {
+			if err := enforcePolicyTarget(cmd, cfg, item.stale, server); err != nil {
+				return fmt.Errorf("import-gui: %w", err)
+			}
+		}
+		registerAuditSecret(cmd, item.password)
+	}
+
+	if err := beginAudit(cmd, AuditEvent{Action: "import_gui", Server: server}); err != nil {
+		return err
+	}
+
+	importedCount := 0
+	for _, item := range items {
+		id, password, name, info := item.id, item.password, item.name, item.info
+		if stale := item.stale; stale != id {
 			migrateEncodedPeerID(cfg, stale, id)
 		}
 
@@ -89,9 +127,7 @@ func runImport(cmd *cobra.Command, args []string) error {
 	}
 
 	if err := cfg.Save(); err != nil {
-		fmt.Fprintf(os.Stderr, "import-gui: %v\n", err)
-		os.Exit(1)
-		return nil
+		return fmt.Errorf("import-gui: %w", err)
 	}
 
 	fmt.Fprintf(cmd.OutOrStdout(), "imported %d peers\n", importedCount)

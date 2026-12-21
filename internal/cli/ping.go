@@ -27,6 +27,11 @@ func newPingCmd() *cobra.Command {
 }
 
 func runPing(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	var peerID string
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "ping", PeerID: peerID, Server: getServerFlag(cmd)}, err)
+	}()
 	defer func() { err = emitJSONError(cmd, err) }()
 	peerID, _, remArgs, err := resolveTarget(cmd, args)
 	if err != nil {
@@ -38,6 +43,9 @@ func runPing(cmd *cobra.Command, args []string) (err error) {
 
 	server := getServerFlag(cmd)
 	timeout := getTimeoutFlag(cmd)
+	if err := beginAudit(cmd, AuditEvent{Action: "ping", PeerID: peerID, Server: server}); err != nil {
+		return err
+	}
 
 	start := time.Now()
 	online, err := hbb.CheckOnline(server, peerID, timeout)

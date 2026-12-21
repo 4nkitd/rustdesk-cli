@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,9 +29,16 @@ func registerCommonFlags(cmd *cobra.Command) {
 	cmd.PersistentFlags().Bool("yes", false, "allow unsigned, unencrypted connections on a trusted network")
 	cmd.PersistentFlags().Bool("json", false, "output in JSON format")
 	cmd.PersistentFlags().Duration("timeout", 10*time.Second, "connection timeout; downloads also give a silent peer this long, at least 60s")
+	cmd.PersistentFlags().String("policy", "", "enforce a JSON policy file (env: RDC_POLICY)")
+	cmd.PersistentFlags().String("audit-log", "", "append JSONL audit events to a file (env: RDC_AUDIT_LOG)")
 }
 
 func resolveTarget(cmd *cobra.Command, args []string) (peerID, password string, remArgs []string, err error) {
+	if isYesFlag(cmd) {
+		if err := enforcePolicyOperation(cmd, "insecure"); err != nil {
+			return "", "", nil, err
+		}
+	}
 	connectFlag, _ := cmd.Flags().GetString("connect")
 	if connectFlag != "" {
 		cfg, err := config.Load()
@@ -40,6 +48,9 @@ func resolveTarget(cmd *cobra.Command, args []string) (peerID, password string, 
 		id, pw, err := ResolveRef(cfg, connectFlag)
 		if err != nil {
 			return "", "", nil, err
+		}
+		if err := enforcePolicyTarget(cmd, cfg, id, getServerFlag(cmd)); err != nil {
+			return id, "", nil, err
 		}
 		if fp, err := resolvePasswordFlag(cmd); err != nil {
 			return "", "", nil, err
@@ -59,6 +70,9 @@ func resolveTarget(cmd *cobra.Command, args []string) (peerID, password string, 
 	id, pw, err := ResolveRef(cfg, ref)
 	if err != nil {
 		return "", "", nil, err
+	}
+	if err := enforcePolicyTarget(cmd, cfg, id, getServerFlag(cmd)); err != nil {
+		return id, "", nil, err
 	}
 	if fp, err := resolvePasswordFlag(cmd); err != nil {
 		return "", "", nil, err
@@ -113,10 +127,16 @@ func resolvePasswordFlag(cmd *cobra.Command) (string, error) {
 		if strings.TrimSpace(val) == "" {
 			return "", usageErrorf("password must not be empty or whitespace")
 		}
+		registerAuditSecret(cmd, val)
 		return val, nil
 	}
 	if stdin {
-		return readPasswordSecret(cmd.InOrStdin(), "--password-stdin")
+		value, err := readPasswordSecret(cmd.InOrStdin(), "--password-stdin")
+		if err != nil {
+			return "", err
+		}
+		registerAuditSecret(cmd, value)
+		return value, nil
 	}
 	if fileChanged {
 		path, _ := flagString(cmd, "password-file")
@@ -128,12 +148,18 @@ func resolvePasswordFlag(cmd *cobra.Command) (string, error) {
 			return "", err
 		}
 		defer file.Close()
-		return readPasswordSecret(file, "--password-file")
+		value, err := readPasswordSecret(file, "--password-file")
+		if err != nil {
+			return "", err
+		}
+		registerAuditSecret(cmd, value)
+		return value, nil
 	}
 	if env := os.Getenv("RDC_PASSWORD"); env != "" {
 		if strings.TrimSpace(env) == "" {
 			return "", usageErrorf("RDC_PASSWORD must not be empty or whitespace")
 		}
+		registerAuditSecret(cmd, env)
 		return env, nil
 	}
 	return "", nil
@@ -213,12 +239,36 @@ func flagString(cmd *cobra.Command, name string) (string, error) {
 	return cmd.Flags().GetString(name)
 }
 
+func commonFlagString(cmd *cobra.Command, name string) string {
+	if cmd == nil {
+		return ""
+	}
+	if flag := cmd.Flags().Lookup(name); flag != nil {
+		return flag.Value.String()
+	}
+	if flag := cmd.InheritedFlags().Lookup(name); flag != nil {
+		return flag.Value.String()
+	}
+	if flag := cmd.PersistentFlags().Lookup(name); flag != nil {
+		return flag.Value.String()
+	}
+	if root := cmd.Root(); root != nil && root != cmd {
+		if flag := root.PersistentFlags().Lookup(name); flag != nil {
+			return flag.Value.String()
+		}
+	}
+	return ""
+}
+
 func getOTPFlag(cmd *cobra.Command) string {
 	if cmd.Flags().Changed("otp") {
 		val, _ := cmd.Flags().GetString("otp")
+		registerAuditSecret(cmd, val)
 		return val
 	}
-	return os.Getenv("RDC_OTP")
+	val := os.Getenv("RDC_OTP")
+	registerAuditSecret(cmd, val)
+	return val
 }
 
 func getServerFlag(cmd *cobra.Command) string {
@@ -238,12 +288,15 @@ func getServerFlag(cmd *cobra.Command) string {
 func getKeyFlag(cmd *cobra.Command) string {
 	val, _ := cmd.Flags().GetString("key")
 	if val != "" {
+		registerAuditSecret(cmd, val)
 		return val
 	}
 	if env := os.Getenv("RDC_KEY"); env != "" {
+		registerAuditSecret(cmd, env)
 		return env
 	}
 	if cfg, err := config.Load(); err == nil && tokenServerScope(getServerFlag(cmd)) == tokenServerScope(cfg.Server) {
+		registerAuditSecret(cmd, cfg.Key)
 		return cfg.Key
 	}
 	return ""
@@ -252,9 +305,11 @@ func getKeyFlag(cmd *cobra.Command) string {
 func getTokenFlag(cmd *cobra.Command) string {
 	val, _ := cmd.Flags().GetString("token")
 	if cmd.Flags().Changed("token") {
+		registerAuditSecret(cmd, val)
 		return val
 	}
 	if env := os.Getenv("RDC_TOKEN"); env != "" {
+		registerAuditSecret(cmd, env)
 		return env
 	}
 	cfg, err := config.Load()
@@ -266,12 +321,19 @@ func getTokenFlag(cmd *cobra.Command) string {
 		return ""
 	}
 	if cfg.AccessToken != "" {
+		registerAuditSecret(cmd, cfg.AccessToken)
 		return cfg.AccessToken
 	}
 	if server != tokenServerScope(hbb.DefaultRendezvousServer) {
 		return ""
 	}
-	return config.GUIAccessToken()
+	return guiAccessToken(cmd)
+}
+
+func guiAccessToken(cmd *cobra.Command) string {
+	token := config.GUIAccessToken()
+	registerAuditSecret(cmd, token)
+	return token
 }
 
 func tokenServerScope(server string) string {
@@ -304,6 +366,6 @@ func isRelayFlag(cmd *cobra.Command) bool {
 }
 
 func isYesFlag(cmd *cobra.Command) bool {
-	val, _ := cmd.Flags().GetBool("yes")
-	return val
+	val, err := strconv.ParseBool(commonFlagString(cmd, "yes"))
+	return err == nil && val
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/4nkitd/rustdesk-cli/internal/config"
 
@@ -63,7 +64,7 @@ func runAuthStatus(cmd *cobra.Command, args []string) error {
 	switch {
 	case cfg.AccessToken != "":
 		source = "config"
-	case config.GUIAccessToken() != "":
+	case guiAccessToken(cmd) != "":
 		source = "gui"
 	}
 	passwords := 0
@@ -98,13 +99,23 @@ func runAuthStatus(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func runAuthImport(cmd *cobra.Command, args []string) error {
+func runAuthImport(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "auth_import_gui"}, err)
+	}()
 	if len(args) != 0 {
 		return usageErrorf("usage: rdcli auth import-gui")
 	}
-	tok := config.GUIAccessToken()
+	if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
+		return err
+	}
+	tok := guiAccessToken(cmd)
 	if tok == "" {
 		return errors.New("auth: no token found in RustDesk desktop app config")
+	}
+	if err := beginAudit(cmd, AuditEvent{Action: "auth_import_gui"}); err != nil {
+		return err
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -118,9 +129,19 @@ func runAuthImport(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func runAuthLogout(cmd *cobra.Command, args []string) error {
+func runAuthLogout(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "auth_logout"}, err)
+	}()
 	if len(args) != 0 {
 		return usageErrorf("usage: rdcli auth logout")
+	}
+	if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
+		return err
+	}
+	if err := beginAudit(cmd, AuditEvent{Action: "auth_logout"}); err != nil {
+		return err
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -138,13 +159,20 @@ func runAuthLogout(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func runAuthSet(cmd *cobra.Command, args []string) error {
+func runAuthSet(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "auth_set"}, err)
+	}()
 	stdin, _ := cmd.Flags().GetBool("stdin")
 	if stdin && len(args) > 0 {
 		return usageErrorf("auth: provide the token either as an argument or with --stdin, not both")
 	}
 	if !stdin && len(args) == 0 {
 		return usageErrorf("usage: rdcli auth set <token> | rdcli auth set --stdin")
+	}
+	if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
+		return err
 	}
 	var token string
 	if stdin {
@@ -158,6 +186,10 @@ func runAuthSet(cmd *cobra.Command, args []string) error {
 	}
 	if token == "" {
 		return usageErrorf("auth: token must not be empty; use `rdcli auth logout` to clear a stored token")
+	}
+	registerAuditSecret(cmd, token)
+	if err := beginAudit(cmd, AuditEvent{Action: "auth_set"}); err != nil {
+		return err
 	}
 	cfg, err := config.Load()
 	if err != nil {

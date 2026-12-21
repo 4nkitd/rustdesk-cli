@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/4nkitd/rustdesk-cli/internal/config"
@@ -48,6 +49,10 @@ func newDevicesCmd() *cobra.Command {
 }
 
 func runDevices(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "devices", Server: getServerFlag(cmd)}, err)
+	}()
 	defer func() { err = emitJSONError(cmd, err) }()
 	if len(args) != 0 {
 		return usageErrorf("usage: rdcli devices [--tag <tag>] [--online] [--json]")
@@ -66,6 +71,10 @@ func runDevices(cmd *cobra.Command, args []string) (err error) {
 }
 
 func runDevicesSearch(cmd *cobra.Command, args []string) (err error) {
+	started := time.Now()
+	defer func() {
+		err = finishAudit(cmd, started, AuditEvent{Action: "devices_search", Server: getServerFlag(cmd)}, err)
+	}()
 	defer func() { err = emitJSONError(cmd, err) }()
 	if len(args) != 1 {
 		return usageErrorf("usage: rdcli devices search <query> [--json]")
@@ -80,10 +89,27 @@ func runDevicesSearch(cmd *cobra.Command, args []string) (err error) {
 	return nil
 }
 
+func devicesAuditAction(cmd *cobra.Command) string {
+	if cmd != nil && cmd.Name() == "search" {
+		return "devices_search"
+	}
+	return "devices"
+}
+
 func listDevices(cmd *cobra.Command, query, tagFilter string, onlineOnly bool) ([]hbb.Device, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
+	}
+	server := resolveServer(cmd, cfg)
+	if err := enforcePolicyServer(cmd, server); err != nil {
+		return nil, err
+	}
+	if err := enforcePolicyAPIServer(cmd, cfg.APIServer); err != nil {
+		return nil, err
+	}
+	if err := beginAudit(cmd, AuditEvent{Action: devicesAuditAction(cmd), Server: server}); err != nil {
+		return nil, err
 	}
 	source, err := hbb.NewDeviceSource(cfg)
 	if err != nil {
@@ -106,7 +132,15 @@ func listDevices(cmd *cobra.Command, query, tagFilter string, onlineOnly bool) (
 	for _, d := range devs {
 		ids = append(ids, d.ID)
 	}
-	online, err := hbb.BatchOnline(resolveServer(cmd, cfg), ids, getTimeoutFlag(cmd))
+	allowedIDs, err := filterPolicyPeers(cmd, cfg, ids)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(map[string]bool, len(allowedIDs))
+	for _, id := range allowedIDs {
+		allowed[id] = true
+	}
+	online, err := hbb.BatchOnline(server, allowedIDs, getTimeoutFlag(cmd))
 	if err != nil {
 		return nil, fmt.Errorf("online check: %w", err)
 	}
@@ -114,6 +148,9 @@ func listDevices(cmd *cobra.Command, query, tagFilter string, onlineOnly bool) (
 	q := strings.ToLower(query)
 	out := make([]hbb.Device, 0, len(devs))
 	for _, d := range devs {
+		if !allowed[d.ID] {
+			continue
+		}
 		if query != "" && !matchQuery(d, q) {
 			continue
 		}
