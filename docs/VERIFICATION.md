@@ -36,6 +36,30 @@ bb7378807a7dc120ce62ddc8c6363c7f99acf16d98f4b721e3c2d9f1180e66eb  rdcli-linux-am
 7cb037d8beb486a10591be6424f0e373b5ee3ea087461cf9aec296c5c4716878  rdcli-licenses.tar.gz
 ```
 
+## Published v0.4.0 evidence, 2026-12-21
+
+Release tag: `v0.4.0` on commit `ffc005f8d68e95475925d889434ff74208b5c519`.
+
+- `PASS`: [main CI](https://github.com/4nkitd/rustdesk-cli/actions/runs/50846027666) and [tagged release workflow](https://github.com/4nkitd/rustdesk-cli/actions/runs/50846362963), using Go 1.27.5. Linux amd64 and macOS arm64 ran the full race suite, vet, build and smoke test; Windows amd64 (`windows-2025`) and Windows arm64 (`windows-11-arm`) ran `go vet`, CLI/config/entrypoint package tests, and native version/help smoke tests.
+- `PASS`: native build/smoke jobs produced all six binaries and the license bundle; publication verified all seven files and created `checksums.txt`.
+- `PASS`: downloaded all eight release assets, verified every SHA-256 entry, and ran the downloaded macOS arm64 binary: `rdcli v0.4.0`, `rdcli --version` → `rdcli v0.4.0`, and `version --json` reported `go1.27.5`, darwin/arm64.
+- `PASS`: build metadata for downloaded Linux/macOS/Windows binaries reports module `github.com/4nkitd/rustdesk-cli` at `v0.4.0`, Go 1.27.5, and `klauspost/compress v1.20.2`. Both Windows assets are PE32+ console executables for x86-64 and AArch64.
+- `PASS`: the license archive contains the project license, notices, and nine dependency/runtime license files.
+- `NOT RUN`: full hbb/download tests on Windows; downloads intentionally fail closed where ownership checks are unavailable, so Windows CI scopes package tests to CLI/config/entrypoint.
+- `BLOCKED`: official-peer interoperability; the approved live peer was offline, so no remote command, file, screenshot, clipboard, or tunnel operation ran.
+
+Published SHA-256 values:
+
+```text
+913022c0b7a757f0835bf8d910c631086920d2d60504d0ab7b91ab59e115ccf7  rdcli-darwin-amd64
+9e1a471729e979d23d7cf89b22dbdaa7295986192a23fc8ffb3304b79def7383  rdcli-darwin-arm64
+f593346590eb472abbce8493772e3afb30bfdca483105197f705ac5cbfc1524f  rdcli-linux-amd64
+d61a18345a0a3c06c55b4dbdd02ba5b9983353c9a33b47cd38976121ee040fa0  rdcli-linux-arm64
+2c40878272a209afc56c6ba7bde3557dae8dcdb46cad74dfdf2faea6558cf786  rdcli-windows-amd64.exe
+8878297c696de7ed02e4d8028de7ab1698d9c5df9d9c17f868af42d4ac2c3ad1  rdcli-windows-arm64.exe
+8580d53a4c552b463ad3111ea24819cd9d3a0ca1534a7b2be6dacd0cb96de3db  rdcli-licenses.tar.gz
+```
+
 ## Published v0.3.0 evidence, 2026-12-21
 
 Release tag: `v0.3.0` on commit `81e5dcacd8816a7dbdfb14c11daf1032d0be5a63`.

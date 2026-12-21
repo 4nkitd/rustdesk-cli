@@ -6,7 +6,10 @@ establish compatibility with a real RustDesk peer. Live tests need an explicitly
 approved target and operations. Never capture a screen or clipboard implicitly.
 
 The original small sequential milestones were combined after Boss requested
-20 parallel agents. **v0.3.0 was published on 2026-12-21** from tag `v0.3.0`
+20 parallel agents. **v0.4.0 was published on 2026-12-21** from tag `v0.4.0`
+(commit `ffc005f8d68e95475925d889434ff74208b5c519`) with fleet `exec`, hardened
+one-shot `sh`, policy/audit enforcement, and the secure RCE playbook;
+**v0.3.0 was published on 2026-12-21** from tag `v0.3.0`
 (commit `81e5dcacd8816a7dbdfb14c11daf1032d0be5a63`); **v0.2.0 was published on
 2026-10-20** from commit `6d9fc5893cd92d9f2c0f3a93fef63d6df60438b1`.
 
@@ -28,7 +31,7 @@ Live verification remains blocked: the approved peer was reported offline before
 any remote command or file operation ran. No screenshot/clipboard capture is
 authorized. Transfer resume and persisted recovery are unavailable; safe terminal
 reattachment is not shipped. Local and GitHub release gates pass; see
-[verification evidence](docs/VERIFICATION.md#published-v020-evidence-2026-10-20).
+[verification evidence](docs/VERIFICATION.md#published-v040-evidence-2026-12-21).
 
 Later candidates, not part of the first feature releases: remote restart with
 confirmation, keyboard/mouse control, improved NAT traversal. Full video/audio
