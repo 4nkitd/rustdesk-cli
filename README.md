@@ -34,6 +34,10 @@ brew tap 4nkitd/tap
 brew install 4nkitd/tap/rustdesk-cli
 ```
 
+### Prebuilt binaries
+
+GitHub releases attach `rdcli-linux-amd64`, `rdcli-linux-arm64`, `rdcli-darwin-amd64`, `rdcli-darwin-arm64`, `rdcli-windows-amd64.exe`, and `rdcli-windows-arm64.exe`, plus `checksums.txt` and `rdcli-licenses.tar.gz`. On Linux/macOS run `chmod +x` before use. Windows builds are smoke-tested natively but keep fail-closed download ownership checks (downloads are unsupported there), and one-shot `sh` / `tunnel --once` remain unsupported on Windows.
+
 ### OR `go install`
 
 ```sh
@@ -84,6 +88,12 @@ Saved peer passwords work too: `rdcli` understands the desktop app's encrypted `
 
 Stored tokens are scoped to the configured rendezvous server; automatic GUI-token fallback applies only to the public server. `auth status` reports stored config/GUI token presence, not a live login check or the effective `--token`/`RDC_TOKEN` override. Its JSON schema is version 2 and contains only `logged_in`, optional `source`, and `password_set` metadata, with no token or session handle.
 
+Tokens can be set from stdin without exposing them in argv or shell history:
+
+```sh
+printf '%s' "$TOKEN" | rdcli auth set --stdin
+```
+
 For peer two-factor authentication, supply `--otp <code>` or `RDC_OTP`. The client sends one 6–8 digit code on the authenticated encrypted connection after a peer challenge. It does not save the code or enroll a trusted device. A rejected code requires a new connection with a fresh code. This is separate from the account login token and also applies to `info` and `doctor`.
 
 ## Commands
@@ -117,7 +127,7 @@ Fresh downloads create an exclusive `.rdcli-download` staging directory with mod
 
 Downloads fail closed where ownership checks are unavailable, including Windows clients. These checks do not inspect ACL grants or protect against hostile processes running as the same user or with elevated privileges. Local hashing checks staging integrity; it does not provide a remote checksum guarantee.
 
-Progress and completion messages go to stderr. `cp` does not emit a JSON result.
+Progress and completion messages go to stderr. Progress updates are hidden automatically when stderr is not a terminal and throttled on terminals; `--quiet` suppresses both progress and completion output. `--json` emits one summary object on stdout on success (`direction`, `files`, `bytes`, `duration_ms`, `success: true`, schema `version: 1`). Under `--json`, failures emit the shared structured error object on stdout while retaining stderr and the nonzero exit code.
 
 ### `rdcli mkdir` / `rdcli rm` / `rdcli rename`
 
@@ -182,12 +192,17 @@ Success does not establish permission to transfer files, run terminals, or open 
 
 ### `rdcli tunnel <ref> -L <lport>:<rhost>:<rport> [--once]`
 
-TCP port forward through the peer.
+TCP port forwarding through one peer. Listener mode can bind multiple forwards; `--once` becomes a single stdin/stdout byte pipe suitable for `ssh -o ProxyCommand`.
 
 ```sh
 rdcli -c home-pc tunnel -L 3389:localhost:3389      # RDP through the peer
-rdcli -c home-pc tunnel --once -L 0:localhost:22    # single stream, pipes stdin/stdout
+rdcli -c home-pc tunnel -L 3389:localhost:3389 -L 8080:localhost:80
+rdcli -c home-pc tunnel --once --to localhost:22    # single stream, pipes stdin/stdout
+rdcli -c home-pc tunnel --once -L 0:localhost:22    # equivalent legacy form
+ssh -o ProxyCommand="rdcli -c home-pc tunnel --once --to localhost:22" host
 ```
+
+`-L` is repeatable in listener mode and duplicate local bind addresses are rejected. `--bind <ip>` overrides the default loopback bind `127.0.0.1`; a non-loopback bind prints a warning because it exposes forwarded services to other hosts. `--max-connections` defaults to 128 and closes excess local connections; an accept error on any listener stops the listener set. `--once` requires exactly one of `--to <host:port>` or `-L`, rejects `--bind`, and pipes stdin/stdout. Per-connection tunnel errors are logged to stderr.
 
 ### `rdcli devices` / `rdcli tag`
 
@@ -208,9 +223,24 @@ Save/forget peer passwords in config (supports id, name, or tag refs).
 
 ```sh
 rdcli connect home-pc -p "your-password"
+printf '%s' "$PW" | rdcli connect home-pc --password-stdin
+rdcli connect home-pc --password-file /run/secrets/peer-pw
 rdcli connect 1234567890          # uses RDC_PASSWORD without prompting
+rdcli connect home-pc --clear     # explicitly forget a saved password
 rdcli disconnect home-pc
 ```
+
+In a terminal, `connect` prompts for a hidden password when no secret is supplied. Without a TTY and without a secret, it exits 2 and leaves the config unchanged. `--password`, `--password-stdin`, and `--password-file` are mutually exclusive; password files must be regular files no larger than 64 KiB, and one trailing newline is removed from stdin/file input. An explicit empty `--password ""` disables `RDC_PASSWORD` and saved-password fallback for that invocation.
+
+### `rdcli config path` / `rdcli config check`
+
+```sh
+rdcli config path
+rdcli config check
+rdcli config check --json
+```
+
+Report the effective config path and file type/mode/owner without printing file contents. `config check` reports missing files and permission, symlink, non-regular, or oversize problems. `config.Load` refuses symlinks, non-regular files, files over 1 MiB, and (on Unix) any group/other permission bits with a `chmod 600` remediation; existing configs must be private (0600).
 
 ### `rdcli ping <ref>`
 
@@ -221,7 +251,10 @@ Online check via the rendezvous server (exit 0 = online, 1 = offline).
 | Flag | Env | Description |
 |---|---|---|
 | `-c, --connect <ref>` | | Machine ref: id, name, or tag |
-| `--password <pw>` | `RDC_PASSWORD` | Peer password |
+| `--version` | | Print CLI version (root flag) |
+| `--password <pw>` | `RDC_PASSWORD` | Peer password; an explicit empty `--password ""` suppresses env/config fallback |
+| `--password-stdin` | | Read peer password from stdin (one trailing newline removed) |
+| `--password-file <path>` | | Read peer password from a regular file (one trailing newline removed) |
 | `--otp <code>` | `RDC_OTP` | Peer 2FA code; never saved |
 | `--token <tok>` | `RDC_TOKEN` | Login token (falls back to config / GUI) |
 | `--server <host:port>` | `RDC_SERVER` | Rendezvous server (default: rs-ny.rustdesk.com:21116) |
@@ -233,9 +266,9 @@ Online check via the rendezvous server (exit 0 = online, 1 = offline).
 
 ## JSON output
 
-Commands such as `devices` and `ls` emit a single JSON object on stdout with `--json`. Screenshot metadata, clipboard operations, `info`, `doctor`, and file mutations also support JSON. `auth status` uses schema version 2 with credential-presence metadata only. Diagnostics and file operations can emit structured failure results on stdout as well as an error on stderr.
+Commands with structured output (`devices`, `devices search`, `tag ls`, `ping`, `ls`, `cp`, `mkdir`/`rm`/`rename`, `screenshot`, `clipboard`, `info`/`doctor`, `auth status`, `version`, `config check`) emit JSON on stdout with `--json`. `version --json` includes schema version, CLI version, Go version, OS, and architecture. `auth status` uses schema version 2 with credential-presence metadata only. Commands that route failures through the shared error path emit `{"version":1,"success":false,"error":"..."}` on stdout as well as the human message on stderr and a nonzero exit; command-specific failure schemas retain their operation/success/error fields. An offline `ping` is a normal probe result (exit 1) with no error object. If writing JSON itself fails, output can be partial and the write error is reported on stderr.
 
-The flag is inherited by other commands, but that does not mean every command implements JSON output. `sh` emits terminal output, `tunnel --once` pipes bytes, and `cp` reports progress and completion on stderr rather than returning a JSON object.
+The flag is inherited by other commands, but that does not mean every command implements JSON output. `sh` emits terminal output and `tunnel --once` pipes bytes. `cp` progress and completion go to stderr; `--json` adds a summary object on stdout.
 
 Example `devices --json` output:
 
@@ -270,7 +303,7 @@ name = "home-pc"
 "1234567890" = ["windows", "prod"]
 ```
 
-`rdcli import-gui` populates peers from your desktop app automatically. The config file is written with `0600` permissions.
+`rdcli import-gui` populates peers from your desktop app automatically. The config file is written with `0600` permissions. On load, rdcli requires a regular file at the config path (symlinks are rejected), caps it at 1 MiB, and on Unix rejects group/other permission bits with a `chmod 600` remediation; use `rdcli config check` to inspect it.
 
 ## Exit codes
 
@@ -287,6 +320,7 @@ Confirmed remote shell exit statuses are returned as-is, including 1 or 2. A she
 - Full video/audio streaming remains deferred. Screenshot capture and explicit text clipboard commands do not provide continuous screen sharing or clipboard synchronization.
 - Direct hole punching uses TCP. Some peers need relay fallback, which depends on relay availability, authentication, and network access. `--relay` forces a relay attempt, not a successful connection.
 - Terminal sessions require advertised terminal support and permission. One-shot commands support Linux/macOS POSIX shells only. No persistent attach/detach is implemented.
+- Windows release binaries are smoke-tested natively; downloads fail closed where ownership checks are unavailable, and one-shot `sh` / `tunnel --once` remain unsupported on Windows.
 - **Public server needs a login token** — same as the official client since RustDesk enabled mandatory login.
 - **Not affiliated with RustDesk.** An independent, clean-room-ish port of the wire protocol (see License).
 
@@ -305,7 +339,7 @@ Yes — pass `--server <host:port>` and `--key <licence-key>`, or set them in co
 No. The GUI is optional — `import-gui` is a convenience to reuse an existing login and saved passwords. Everything works standalone with `--token`/`RDC_TOKEN`.
 
 **Is it safe to store passwords in config?**
-The config file is written with `0600` permissions. Passwords supplied to `connect` are stored as plaintext; imported GUI credentials may be encrypted `00...` blobs that rdcli decrypts for authentication. Treat the config as a credential file, not an encrypted password vault.
+The config file is written with `0600` permissions, and rdcli refuses to load a config with group/other access or a symlink; run `rdcli config check` to inspect mode/owner without printing contents. Passwords supplied to `connect` are stored as plaintext; imported GUI credentials may be encrypted `00...` blobs that rdcli decrypts for authentication. Treat the config as a credential file, not an encrypted password vault.
 
 **Why AGPL-3.0?**
 The wire protocol details were ported from the AGPL-licensed RustDesk sources, so rdcli is AGPL-3.0 too. That's the correct and honest license for this project.
@@ -342,7 +376,7 @@ go test ./...
 go vet ./...
 ```
 
-The GitHub Actions release matrix targets Linux and macOS on amd64 and arm64 for `v*` tags. Windows is not in the current release matrix.
+The GitHub Actions release matrix targets Linux, macOS, and Windows on amd64 and arm64 for `v*` tags. Windows artifacts use the `.exe` suffix; their download ownership checks remain fail-closed and one-shot `sh`/`tunnel --once` remain unsupported.
 
 ## License
 

@@ -30,20 +30,32 @@ jobs:
           - os: ubuntu-24.04
             goos: linux
             goarch: amd64
+            ext: ""
           - os: ubuntu-24.04-arm
             goos: linux
             goarch: arm64
+            ext: ""
           - os: macos-15-intel
             goos: darwin
             goarch: amd64
+            ext: ""
           - os: macos-15
             goos: darwin
             goarch: arm64
+            ext: ""
+          - os: windows-2025
+            goos: windows
+            goarch: amd64
+            ext: ".exe"
+          - os: windows-11-arm
+            goos: windows
+            goarch: arm64
+            ext: ".exe"
     env:
       GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly
       VERSION: ${{ github.ref_name }}
-      BINARY: rdcli-${{ matrix.goos }}-${{ matrix.goarch }}
+      BINARY: rdcli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
     defaults:
       run:
         shell: bash
@@ -54,7 +66,7 @@ jobs:
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.5"
 
       - name: Validate release target
         env:
@@ -131,7 +143,7 @@ jobs:
         working-directory: dist
         shell: bash
         run: |
-          files=(rdcli-darwin-amd64 rdcli-darwin-arm64 rdcli-linux-amd64 rdcli-linux-arm64 rdcli-licenses.tar.gz)
+          files=(rdcli-darwin-amd64 rdcli-darwin-arm64 rdcli-linux-amd64 rdcli-linux-arm64 rdcli-windows-amd64.exe rdcli-windows-arm64.exe rdcli-licenses.tar.gz)
           test "$(find . -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq "${#files[@]}"
           for file in "${files[@]}"; do
             test -s "$file"

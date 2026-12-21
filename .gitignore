@@ -11,3 +11,4 @@ dist/
 
 # local config
 config.toml
+/tools/oc_setup.ps1

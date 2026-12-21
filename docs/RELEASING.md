@@ -4,14 +4,16 @@
 
 `.github/workflows/test.yml` runs `go test -race ./... -count=1 -timeout=120s`
 and `go vet ./...` on Linux and macOS for pull requests and pushes to `main`.
-The tag workflow calls the same test workflow at the tagged commit. Every test
-job must pass before any release build starts.
+Windows jobs run `go vet ./...` and the CLI/config/entrypoint package tests,
+because download ownership tests intentionally fail closed on Windows. The tag
+workflow calls the same test workflow at the tagged commit. Every test job must
+pass before any release build starts.
 
 CI also requires Git to track `cmd/rdcli/main.go`, explicitly builds
 `./cmd/rdcli`, and runs its `version` and `--help` commands. `go test ./...` alone
 can pass when the CLI entrypoint is missing from the checkout.
 
-All Go jobs explicitly use Go 1.27.3, verified available as a stable release in
+All Go jobs explicitly use Go 1.27.5, verified available as a stable release in
 the [official Go downloads feed](https://go.dev/dl/?mode=json). The minimum Go
 version in `go.mod` does not select the release compiler. Update the pinned
 version in both workflows together when adopting security patches.
@@ -39,6 +41,8 @@ module path `github.com/4nkitd/rustdesk-cli`.
 | `rdcli-linux-arm64` | `ubuntu-24.04-arm` |
 | `rdcli-darwin-amd64` | `macos-15-intel` |
 | `rdcli-darwin-arm64` | `macos-15` |
+| `rdcli-windows-amd64.exe` | `windows-2025` |
+| `rdcli-windows-arm64.exe` | `windows-11-arm` |
 
 The Linux amd64 build also creates `rdcli-licenses.tar.gz` from tracked root
 `LICENSE`, optional `LICENSE.*`, `THIRD_PARTY_NOTICES` or `THIRD_PARTY_NOTICES.*`,
@@ -47,8 +51,8 @@ least one third-party notices file are required. Every included file must be
 nonempty. Commit dependency license texts under either supported license
 directory, or include their full required text in the notices file.
 
-The publication job requires all four nonempty binaries and the license bundle,
-then creates `checksums.txt` covering all five files. It uploads six assets to a
+The publication job requires all six nonempty binaries and the license bundle,
+then creates `checksums.txt` covering all seven files. It uploads eight assets to a
 draft, then publishes that release. Tags containing a hyphen become GitHub prereleases.
 Publication requires an exact `## vMAJOR.MINOR.PATCH` changelog heading matching
 the tag, including any prerelease suffix. Its section supplies the release notes
@@ -57,10 +61,11 @@ Release assets are raw binaries. After downloading, run `chmod +x` before use.
 Distribute `rdcli-licenses.tar.gz` alongside any redistributed binaries.
 macOS binaries are unsigned and are not notarized.
 
-Windows is not a supported release target. Shared NAT entrypoints and Windows
-socket options are present, but native build/runtime verification is pending.
-One-shot shell commands and `tunnel --once` are explicitly unsupported there.
-A Windows release requires native tests before adding artifacts to the matrix.
+Windows binaries are native builds on `windows-2025` (amd64) and
+`windows-11-arm` (arm64), smoke-tested with `version` and `--help`. One-shot
+shell commands, `tunnel --once`, and downloads (which fail closed where ownership
+checks are unavailable) remain explicitly unsupported there; `tunnel` listener
+mode is compiled but should be verified against an approved peer before use.
 
 ## Publish a release
 
@@ -76,11 +81,11 @@ approval, with a clean checkout of the reviewed commit on `main`.
    --exclude-standard cmd internal` for source missing from the commit. Bare
    ignore patterns such as `rdcli` also ignore a directory named `cmd/rdcli`;
    root binary patterns should be anchored, such as `/rdcli`.
-   Push `main`, then wait for its `test` workflow to pass on Linux and macOS.
-   Confirm Actions is enabled and all four runner labels are available to the
-   repository. The workflow requires the repository's `GITHUB_TOKEN` to have
+   Push `main`, then wait for its `test` workflow to pass on Linux, macOS, and
+   Windows. Confirm Actions is enabled and all six runner labels are available
+   to the repository. The workflow requires the repository's `GITHUB_TOKEN` to have
    `contents: write` in the publication job. No personal access token is needed.
-2. Choose an unused version, such as `v0.2.0` or `v0.2.0-rc.1`. The accepted tag
+2. Choose an unused version, such as `v0.3.0` or `v0.3.0-rc.1`. The accepted tag
    format is `vMAJOR.MINOR.PATCH` with an optional hyphenated prerelease suffix.
    Replace the example value below with the approved version.
 
@@ -88,7 +93,7 @@ approval, with a clean checkout of the reviewed commit on `main`.
    git switch main
    git pull --ff-only origin main
    test -z "$(git status --porcelain)"
-   VERSION=v0.2.0
+   VERSION=v0.3.0
    git log -1 --oneline
    git ls-remote --tags origin "refs/tags/$VERSION"
    ```
