@@ -3,12 +3,34 @@ package cli
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+const (
+	maxShStdinBytes   = 1 << 20
+	shStdinLineLength = 512
+)
+
+var shEnvKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+type shEnvVar struct {
+	Key   string
+	Value string
+}
+
+type shCommandOptions struct {
+	Dir      string
+	HasDir   bool
+	Env      []shEnvVar
+	Stdin    []byte
+	HasStdin bool
+}
 
 type CommandExitError struct {
 	Code int
@@ -22,6 +44,49 @@ func (e *CommandExitError) ExitCode() int { return e.Code }
 
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 
+func parseShEnvAssignment(raw string) (shEnvVar, error) {
+	if strings.ContainsRune(raw, 0) {
+		return shEnvVar{}, usageErrorf("--env must not contain NUL bytes")
+	}
+	key, value, ok := strings.Cut(raw, "=")
+	if !ok || key == "" {
+		return shEnvVar{}, usageErrorf("--env must be KEY=VALUE")
+	}
+	if !shEnvKeyPattern.MatchString(key) {
+		return shEnvVar{}, usageErrorf("--env key %q must match [A-Za-z_][A-Za-z0-9_]*", key)
+	}
+	return shEnvVar{Key: key, Value: value}, nil
+}
+
+func validateShCommandOptions(command string, opts shCommandOptions) error {
+	if strings.ContainsRune(command, 0) {
+		return fmt.Errorf("shell command cannot contain NUL bytes")
+	}
+	if opts.HasDir && strings.ContainsRune(opts.Dir, 0) {
+		return fmt.Errorf("working directory cannot contain NUL bytes")
+	}
+	for _, env := range opts.Env {
+		if !shEnvKeyPattern.MatchString(env.Key) {
+			return fmt.Errorf("invalid environment variable name %q", env.Key)
+		}
+		if strings.ContainsRune(env.Value, 0) {
+			return fmt.Errorf("environment variable %s cannot contain NUL bytes", env.Key)
+		}
+	}
+	return nil
+}
+
+func shEnvAssignments(env []shEnvVar) string {
+	var b strings.Builder
+	for _, e := range env {
+		b.WriteString(e.Key)
+		b.WriteByte('=')
+		b.WriteString(shQuote(e.Value))
+		b.WriteByte(' ')
+	}
+	return b.String()
+}
+
 func shCommandScript(command, token string) string {
 	// Encoded delimiters cannot be mistaken for completion when the PTY echoes input.
 	script := "stty -echo; printf '\\036" + token + ":start\\037'; sh -c " + shQuote(command) +
@@ -29,16 +94,125 @@ func shCommandScript(command, token string) string {
 	return "sh -c " + shQuote(script) + "\r\n"
 }
 
+func shBase64Heredoc(data []byte, delimiter string) string {
+	encoded := base64.StdEncoding.EncodeToString(data)
+	var script strings.Builder
+	script.WriteString("rdcli_b64=$(cat <<'")
+	script.WriteString(delimiter)
+	script.WriteString("'\n")
+	for len(encoded) > 0 {
+		n := shStdinLineLength
+		if len(encoded) < n {
+			n = len(encoded)
+		}
+		script.WriteString(encoded[:n])
+		script.WriteByte('\n')
+		encoded = encoded[n:]
+	}
+	script.WriteString(delimiter)
+	script.WriteString("\n); ")
+	return script.String()
+}
+
+const shBase64DecoderProbe = "rdcli_dec=''; " +
+	"if printf 'QQ==' | base64 -d >/dev/null 2>&1; then rdcli_dec='base64 -d'; " +
+	"elif printf 'QQ==' | base64 -D >/dev/null 2>&1; then rdcli_dec='base64 -D'; " +
+	"elif printf 'QQ==' | base64 --decode >/dev/null 2>&1; then rdcli_dec='base64 --decode'; fi; "
+
+func shCDTarget(dir string) string {
+	if dir == "" || strings.HasPrefix(dir, "/") {
+		return dir
+	}
+	return "./" + dir
+}
+
+func shInnerScriptWithOptions(command, token string, opts shCommandOptions) string {
+	var script strings.Builder
+	if opts.HasStdin {
+		script.WriteString("stty -echo </dev/tty 2>/dev/null || true\n")
+	} else {
+		script.WriteString("stty -echo\n")
+	}
+	script.WriteString("printf '\\036" + token + ":start\\037'\n")
+	if opts.HasStdin {
+		// The delimiter contains "_" and "-", which cannot occur in standard
+		// base64, so it is unique and cannot collide with the encoded payload.
+		delimiter := "RDCLI_STDIN_" + token
+		script.WriteString(shBase64Heredoc(opts.Stdin, delimiter))
+		script.WriteByte('\n')
+		script.WriteString(shBase64DecoderProbe)
+		script.WriteByte('\n')
+	}
+	script.WriteString("(\n")
+	if opts.HasDir {
+		script.WriteString("cd " + shQuote(shCDTarget(opts.Dir)) + " || exit $?\n")
+	}
+	// Assignments prefix the remote command only, so --env cannot overwrite
+	// the wrapper's own decoder/base64/status variables in this shell.
+	assignments := shEnvAssignments(opts.Env)
+	if opts.HasStdin {
+		script.WriteString("if [ -n \"$rdcli_dec\" ]; then\n")
+		script.WriteString("printf '%s\\n' \"$rdcli_b64\" | $rdcli_dec | " + assignments +
+			"sh -c " + shQuote(command) + "\n")
+		script.WriteString("else\n")
+		script.WriteString("printf 'rdcli: base64 decoder is unavailable\\n' >&2\n")
+		script.WriteString("exit 1\n")
+		script.WriteString("fi\n")
+	} else {
+		script.WriteString(assignments + "sh -c " + shQuote(command) + "\n")
+	}
+	script.WriteString(")\n")
+	script.WriteString("rdcli_status=$?\n")
+	script.WriteString("printf '\\036" + token + ":exit:%d\\037' \"$rdcli_status\"")
+	return script.String()
+}
+
+func shOuterHeredocDelimiter(token, inner string) string {
+	base := "RDCLI_SCRIPT_" + token
+	delimiter := base
+	for suffix := 1; shScriptHasLine(inner, delimiter); suffix++ {
+		delimiter = fmt.Sprintf("%s_%d", base, suffix)
+	}
+	return delimiter
+}
+
+func shScriptHasLine(script, line string) bool {
+	for _, candidate := range strings.Split(script, "\n") {
+		if candidate == line {
+			return true
+		}
+	}
+	return false
+}
+
+func shCommandScriptWithOptions(command, token string, opts shCommandOptions) string {
+	if !opts.HasDir && len(opts.Env) == 0 && !opts.HasStdin {
+		return shCommandScript(command, token)
+	}
+	inner := shInnerScriptWithOptions(command, token, opts)
+	if !opts.HasStdin {
+		return "sh -c " + shQuote(inner) + "\r\n"
+	}
+	// Send the script as a heredoc so no single large argument or PTY input
+	// line is needed; every generated line stays within shStdinLineLength.
+	delimiter := shOuterHeredocDelimiter(token, inner)
+	return "sh <<'" + delimiter + "'\n" + inner + "\n" + delimiter + "\r\n"
+}
+
 func executeShCommand(terminal io.ReadWriter, output io.Writer, command string) error {
-	if strings.ContainsRune(command, 0) {
-		return fmt.Errorf("shell command cannot contain NUL bytes")
+	return executeShCommandWithOptions(terminal, output, command, shCommandOptions{})
+}
+
+func executeShCommandWithOptions(terminal io.ReadWriter, output io.Writer, command string, opts shCommandOptions) error {
+	if err := validateShCommandOptions(command, opts); err != nil {
+		return err
 	}
 	var nonce [24]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
 	}
 	token := "rdcli-" + hex.EncodeToString(nonce[:])
-	script := shCommandScript(command, token)
+	script := shCommandScriptWithOptions(command, token, opts)
 	if n, err := io.WriteString(terminal, script); err != nil {
 		return fmt.Errorf("send remote command: %w", err)
 	} else if n != len(script) {

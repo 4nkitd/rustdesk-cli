@@ -136,6 +136,10 @@ func TestExitContractUsageErrors(t *testing.T) {
 		{"cobra_extra_argument", []string{"screenshot", "first", "second"}, "accepts at most 1 arg(s), received 2"},
 		{"conflicting_flags", []string{"cp", "--overwrite", "--skip"}, "none of the others can be"},
 		{"completion_extra_argument", []string{"completion", "bash", "extra"}, "unknown command"},
+		{"exec_missing_command", []string{"exec", "--target", "123456789"}, "usage: rdcli exec"},
+		{"exec_missing_selector", []string{"exec", "--", "echo", "hi"}, "at least one --target or --tag"},
+		{"exec_bad_parallel", []string{"exec", "--target", "123456789", "--parallel", "0", "--", "echo", "hi"}, "--parallel"},
+		{"exec_bad_command_timeout", []string{"exec", "--target", "123456789", "--command-timeout", "0s", "--", "echo", "hi"}, "--command-timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, stdout, stderr := runExitContractProcess(t, false, append([]string{"main"}, tc.args...)...)
@@ -235,7 +239,7 @@ func TestExitContractCommandGroupHelp(t *testing.T) {
 func TestExitContractHelpWithoutCredentials(t *testing.T) {
 	for _, name := range []string{
 		"", "connect", "disconnect", "auth", "version", "ping", "tunnel", "ls", "cp",
-		"sh", "devices", "tag", "import-gui", "import", "clipboard", "info", "doctor",
+		"sh", "exec", "devices", "tag", "import-gui", "import", "clipboard", "info", "doctor",
 		"mkdir", "rm", "rename", "screenshot",
 	} {
 		t.Run("help_"+name, func(t *testing.T) {

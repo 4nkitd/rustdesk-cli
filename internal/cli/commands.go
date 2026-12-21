@@ -23,6 +23,7 @@ func NewRootCmd() *cobra.Command {
 		newLsCmd(),
 		newCpCmd(),
 		newShCmd(),
+		newExecCmd(),
 		newDevicesCmd(),
 		newTagCmd(),
 		newImportGuiCmd(),
