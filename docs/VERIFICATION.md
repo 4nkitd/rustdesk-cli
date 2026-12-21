@@ -36,6 +36,30 @@ bb7378807a7dc120ce62ddc8c6363c7f99acf16d98f4b721e3c2d9f1180e66eb  rdcli-linux-am
 7cb037d8beb486a10591be6424f0e373b5ee3ea087461cf9aec296c5c4716878  rdcli-licenses.tar.gz
 ```
 
+## Published v0.3.0 evidence, 2026-12-21
+
+Release tag: `v0.3.0` on commit `81e5dcacd8816a7dbdfb14c11daf1032d0be5a63`.
+
+- `PASS`: [main CI](https://github.com/4nkitd/rustdesk-cli/actions/runs/50817639063) and [tagged release workflow](https://github.com/4nkitd/rustdesk-cli/actions/runs/50818845684), using Go 1.27.5. Linux amd64 and macOS arm64 ran the full race suite, vet, build and smoke test; Windows amd64 (`windows-2025`) and Windows arm64 (`windows-11-arm`) ran `go vet`, CLI/config/entrypoint package tests, and native version/help smoke tests.
+- `PASS`: native build/smoke jobs produced all six binaries and the license bundle; publication verified all seven files and created `checksums.txt`.
+- `PASS`: downloaded all eight release assets, verified every SHA-256 entry, and ran the downloaded macOS arm64 binary: `rdcli v0.3.0`, `rdcli --version` → `rdcli v0.3.0`, and `version --json` reported `go1.27.5`, darwin/arm64.
+- `PASS`: build metadata for downloaded Linux/macOS/Windows binaries reports module `github.com/4nkitd/rustdesk-cli` at `v0.3.0`, Go 1.27.5, and includes the `klauspost/compress v1.20.2` dependency. Both Windows assets are PE32+ console executables for x86-64 and AArch64.
+- `PASS`: the license archive contains the project license, notices, and nine dependency/runtime license files.
+- `NOT RUN`: full hbb/download tests on Windows; downloads intentionally fail closed where ownership checks are unavailable, so Windows CI scopes package tests to CLI/config/entrypoint.
+- `BLOCKED`: official-peer interoperability; the approved live peer was offline, so no remote command, file, screenshot, clipboard, or tunnel operation ran.
+
+Published SHA-256 values:
+
+```text
+07ac8906033439ebe1aea793a0293ed6fa5907e4f034e49af7c4a98d9e408cb4  rdcli-darwin-amd64
+5eaa4b73b3aef895a8dc32442b60d0713aab84641394da670da3afa837e02aaa  rdcli-darwin-arm64
+4094c42108bd6caf50a5201a7d822392875ce1d80efcba05b6c778c0dcacf19f  rdcli-linux-amd64
+356be607f4ca9c627f8563f5b0f5795c848920174156fe72a7cc4d091f97e43f  rdcli-linux-arm64
+4fc7ca906d5c77e3e3666fc840fa90c41cd6750c76e348eb9c75fb5fd50f5a41  rdcli-windows-amd64.exe
+c5b7d3b29a454af2c6f9ae1cb1a85ef25725880a7dc5087d49371c642460cee8  rdcli-windows-arm64.exe
+f63665b0f1d7fbb03e8759aabbfd550d12d8af597138a132ad68941e65e12074  rdcli-licenses.tar.gz
+```
+
 Use `PASS`, `FAIL`, `BLOCKED`, `NOT RUN`, or `NOT APPLICABLE`, with evidence and a reason. A missing feature is not a passing test. Features scheduled in [ROADMAP.md](../ROADMAP.md) become release gates when that release advertises them.
 
 ## Approval and test boundaries
@@ -137,7 +161,7 @@ Fill one matrix row per scenario and transport. Use the candidate's help output 
 | Feature | Scenario ID, fixture sizes/hashes, display backend/scale if relevant, expected support |
 | Outcome | Expected/actual result, stdout/stderr evidence, exit code, elapsed time, cleanup result |
 
-Cover each advertised client artifact on its native OS/architecture. The inspected release workflow defines native Linux, macOS, and Windows amd64/arm64 builds plus help/version smoke checks; Windows jobs additionally run CLI/config/entrypoint package tests. These definitions are not completed CI evidence until a release run records them. Downloads fail closed on clients without supported ownership checks, including Windows; this is separate from Windows peer support. Use Windows, macOS and Linux peers where the feature claims support, with one-shot shell checks limited to Linux/macOS. Include peers below/at the screenshot `1.4.0` and terminal `1.4.1` boundaries, plus the current supported official release. Verify resume rejection locally regardless of peer capability. `internal/hbb/terminal.go` requires the advertised terminal feature; a version string alone is insufficient.
+Cover each advertised client artifact on its native OS/architecture. The v0.3.0 release workflow defines native Linux, macOS, and Windows amd64/arm64 builds plus help/version smoke checks; Windows jobs additionally run CLI/config/entrypoint package tests. The v0.3.0 release run recorded all six native build/smoke jobs and four OS test jobs (see [v0.3.0 evidence](#published-v030-evidence-2026-12-21)). Downloads fail closed on clients without supported ownership checks, including Windows; this is separate from Windows peer support. Use Windows, macOS and Linux peers where the feature claims support, with one-shot shell checks limited to Linux/macOS. Include peers below/at the screenshot `1.4.0` and terminal `1.4.1` boundaries, plus the current supported official release. Verify resume rejection locally regardless of peer capability. `internal/hbb/terminal.go` requires the advertised terminal feature; a version string alone is insufficient.
 
 ## Temporary setup and local checks
 

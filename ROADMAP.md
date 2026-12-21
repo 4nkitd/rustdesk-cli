@@ -6,8 +6,9 @@ establish compatibility with a real RustDesk peer. Live tests need an explicitly
 approved target and operations. Never capture a screen or clipboard implicitly.
 
 The original small sequential milestones were combined after Boss requested
-20 parallel agents. **v0.2.0 was published on 2026-10-20** from commit
-`6d9fc5893cd92d9f2c0f3a93fef63d6df60438b1`.
+20 parallel agents. **v0.3.0 was published on 2026-12-21** from tag `v0.3.0`
+(commit `81e5dcacd8816a7dbdfb14c11daf1032d0be5a63`); **v0.2.0 was published on
+2026-10-20** from commit `6d9fc5893cd92d9f2c0f3a93fef63d6df60438b1`.
 
 - [x] Implement identity, config, resolver, framing and connection hardening.
 - [x] Implement command completion and remote exit status for POSIX shells.

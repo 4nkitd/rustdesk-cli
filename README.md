@@ -351,17 +351,17 @@ The wire protocol details were ported from the AGPL-licensed RustDesk sources, s
 - **Rendezvous**: `PunchHoleRequest` over TCP, token-authenticated via hbbs `KeyExchange`. Direct connections and relay fallback depend on server and network conditions.
 - **Login**: password hashed `sha256(sha256(pw+salt)+challenge)`; supports the GUI's encrypted `00`-prefixed password blobs.
 
-## Unreleased
+## Release status
 
-The current source registers screenshot, clipboard, info, doctor, mkdir, rm, and rename commands. It adds hidden listings, explicit transfer policies, peer OTP authentication, and command-confirmed terminal completion. The command reference above describes their implemented interfaces. See [CHANGELOG.md](CHANGELOG.md) for changes and remaining limits.
+**v0.3.0** is published with Linux, macOS, and Windows amd64/arm64 binaries, a license bundle, and `checksums.txt`: [release assets](https://github.com/4nkitd/rustdesk-cli/releases/tag/v0.3.0). The release adds context-aware connection setup, online-probe races and overall deadlines, config/credential hardening (`--password-stdin`, `--password-file`, `auth set --stdin`, `connect --clear`, `config path/check`), uniform JSON/version output and silent-exit handling, `cp --json/--quiet`, tunnel `--to`/`--bind`/repeatable `-L`/`--max-connections`, 64 KiB transport buffers, adaptive compression, and native Windows artifacts.
 
-Security changes reject invalid signed peer identities even with `--yes`, confine download paths, and keep authentication status output to metadata. `--yes` can explicitly allow a missing-identity plaintext connection; it cannot bypass a broken signed identity chain or permit sending an OTP over an unencrypted connection.
+Security changes reject invalid signed peer identities even with `--yes`, confine download paths, keep authentication status output to metadata, require private regular config files, validate API HTTPS/redirects, and redact debug/peer text. `--yes` can explicitly allow a missing-identity plaintext connection; it cannot bypass a broken signed identity chain or permit sending an OTP over an unencrypted connection.
 
-The module is now `github.com/4nkitd/rustdesk-cli`, generated protobuf imports have been regenerated, and root-anchored ignore rules no longer hide `cmd/rdcli`. These source-install repairs ship in v0.2.0, which is also available through Homebrew.
+The GitHub Actions release matrix targets Linux, macOS, and Windows on amd64 and arm64 for `v*` tags. Windows artifacts use the `.exe` suffix; their download ownership checks remain fail-closed and one-shot `sh`/`tunnel --once` remain unsupported.
 
 ### Verification status
 
-The combined local race suite, vet, and clean committed-source install/startup checks pass on macOS arm64. GitHub Linux/macOS tests and all four native build/smoke jobs passed. All published asset checksums verified, and the downloaded Mac ARM64 binary passed version/help checks. See [release evidence](docs/VERIFICATION.md#published-v020-evidence-2026-10-20). The approved live peer was offline, so these changes have no live interoperability result. Source inspection, generated messages, and mock tests do not establish real-peer compatibility. Transfer resume and persisted recovery are unavailable, and terminal attach/detach remains blocked in [ROADMAP.md](ROADMAP.md).
+`go vet` and the full race suite pass on macOS arm64 with Go 1.27.5. GitHub Actions runs Linux amd64 and macOS arm64 race suites, Windows amd64/arm64 CLI/config/entrypoint tests, `go vet`, and smoke tests; all six native build/smoke jobs and the v0.3.0 publication job passed. All seven checksummed assets verified after download, the downloaded macOS arm64 binary reports `rdcli v0.3.0` (`version --json` shows Go 1.27.5), and the Windows assets are native PE32+ console executables. See [release evidence](docs/VERIFICATION.md#published-v030-evidence-2026-12-21). The approved live peer remained offline, so no live interoperability result is claimed. Source inspection, generated messages, and mock tests do not establish real-peer compatibility. Transfer resume and persisted recovery are unavailable, and terminal attach/detach remains blocked in [ROADMAP.md](ROADMAP.md).
 
 - [Compatibility research](docs/COMPATIBILITY.md) records upstream version gates and protocol limits, not live test results.
 - [Verification runbook and release evidence](docs/VERIFICATION.md) separates passing local/release checks from blocked live tests.
@@ -375,8 +375,6 @@ go build ./...
 go test ./...
 go vet ./...
 ```
-
-The GitHub Actions release matrix targets Linux, macOS, and Windows on amd64 and arm64 for `v*` tags. Windows artifacts use the `.exe` suffix; their download ownership checks remain fail-closed and one-shot `sh`/`tunnel --once` remain unsupported.
 
 ## License
 
