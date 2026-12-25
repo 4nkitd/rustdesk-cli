@@ -45,8 +45,12 @@ func runSh(cmd *cobra.Command, args []string) (err error) {
 	var output boundedOutputWriter
 	output.limit = maxExecOutputBytes
 	opened := false
+	dialing := false
 	defer func() {
 		r := commandResult(peerID, started, &output, opened, err)
+		if !dialing && r.FailureKind == "transport" {
+			r.FailureKind = "local"
+		}
 		err = finishAudit(cmd, started, AuditEvent{Action: "sh", PeerID: peerID, Server: getServerFlag(cmd), ExitCode: r.ExitCode}, err)
 		if isJSONFlag(cmd) {
 			if err != nil && r.Success {
@@ -131,6 +135,7 @@ func runSh(cmd *cobra.Command, args []string) (err error) {
 	}); err != nil {
 		return err
 	}
+	dialing = true
 	if interactive {
 		return runShInteractiveContext(ctx, opts)
 	}

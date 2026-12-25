@@ -44,7 +44,8 @@ $source='$ErrorActionPreference=''Stop'';[Console]::OutputEncoding=[Text.UTF8Enc
 $s.Arguments='-NoLogo -NoProfile -NonInteractive -Command "'+($source -replace '(\\*)"','$1$1\"')+'"';
 if($s.Arguments.Length -gt 31000){throw 'command length'};
 $inputBytes=[Convert]::FromBase64String([string]$j.Options.Stdin);
-if(!$p.Start()){throw 'start'};
+$savedEncoding=[Console]::InputEncoding;
+try{[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);if(!$p.Start()){throw 'start'}}finally{[Console]::InputEncoding=$savedEncoding};
 $streams=@($p.StandardOutput.BaseStream,$p.StandardError.BaseStream);
 $buffers=@{};$reads=@{};foreach($i in 0,1){$buffers[$i]=[byte[]]::new(30);$reads[$i]=$streams[$i].ReadAsync($buffers[$i],0,30)};
 $writer=$p.StandardInput.BaseStream;$sending=$writer.WriteAsync($inputBytes,0,$inputBytes.Length);

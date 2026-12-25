@@ -41,7 +41,6 @@ func newCpCmd() *cobra.Command {
 	cmd.Flags().Bool("include-hidden", false, "include hidden files and directories")
 	cmd.Flags().Bool("quiet", false, "suppress progress and completion messages on stderr")
 	cmd.Flags().Bool("verify", false, "compare SHA-256 with a second remote read (requires download permission)")
-	cmd.MarkFlagsMutuallyExclusive("verify", "skip")
 	cmd.MarkFlagsMutuallyExclusive("overwrite", "skip")
 	return cmd
 }
@@ -77,6 +76,9 @@ func runCp(cmd *cobra.Command, args []string) (err error) {
 	quiet, _ := cmd.Flags().GetBool("quiet")
 	if skip && overwrite {
 		return usageErrorf("--skip and --overwrite are mutually exclusive")
+	}
+	if skip && flagBoolTrue(cmd, "verify") {
+		return usageErrorf("--verify cannot confirm skipped files")
 	}
 
 	up := true

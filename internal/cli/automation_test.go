@@ -53,6 +53,7 @@ func TestNativeWindowsPowerShell(t *testing.T) {
 	}{
 		{"unicode", `[Console]::Write("中文 'fmt'")` + "\n" + `[Console]::Write($env:VALUE);[Console]::Write([Console]::In.ReadToEnd());[Console]::Write($PWD.Path)`, "中文 'fmt'a '$文data" + wd, shCommandOptions{HasDir: true, Dir: wd, Env: []shEnvVar{{Key: "VALUE", Value: "a '$文"}}, HasStdin: true, Stdin: []byte("data")}, 0},
 		{"exit", `[Console]::Write('before');exit 17`, "before", shCommandOptions{}, 17},
+		{"empty stdin", `[Console]::Write('length='+[Console]::In.ReadToEnd().Length)`, "length=0", shCommandOptions{HasStdin: true, Stdin: []byte{}}, 0},
 		{"failure", `throw 'failure'`, "failure", shCommandOptions{}, 1},
 		{"script", `[Console]::Write($args[0]);exit 9`, "a'b $文", shCommandOptions{Interpreter: "powershell", Args: []string{"a'b $文"}}, 9},
 		{"handled", `cmd.exe /c exit 7; if ($LASTEXITCODE -eq 7) { [Console]::Write('handled') }`, "handled", shCommandOptions{Interpreter: "powershell"}, 0},
@@ -155,6 +156,26 @@ func TestResultStates(t *testing.T) {
 		r := commandResult("fixture", time.Now(), &boundedOutputWriter{}, true, tc.err)
 		if r.FailureKind != tc.kind || r.Completion != tc.state || !r.Merged || (r.ExitCode != nil) != (tc.state == "confirmed") {
 			t.Fatalf("%+v", r)
+		}
+	}
+}
+
+func TestLocalAutomationRejections(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		kind string
+	}{
+		{[]string{"sh", "--policy", filepath.Join(t.TempDir(), "absent"), "--", "true"}, "local"},
+		{[]string{"cp", "--skip", "--verify", "-d", "down", "file", "destination"}, ""},
+	} {
+		root := newContractRoot(t)
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetArgs(append([]string{"--json", "-c", "123456789"}, tc.args...))
+		err := root.Execute()
+		var result execHostResult
+		if err == nil || json.Unmarshal(out.Bytes(), &result) != nil || result.Success || result.Error == "" || result.FailureKind != tc.kind || result.ExitCode != nil {
+			t.Fatalf("%v %q", err, out.String())
 		}
 	}
 }
