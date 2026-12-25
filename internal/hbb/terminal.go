@@ -30,6 +30,8 @@ type TerminalSession struct {
 
 const maxTerminalBufferedOutput = 1 << 20
 
+var ErrNoTerminal = errors.New("peer does not advertise terminal support")
+
 var terminalZstdDecoder, _ = zstd.NewReader(nil, zstd.WithDecoderMaxMemory(maxTerminalBufferedOutput))
 
 type TerminalExitError struct {
@@ -66,7 +68,7 @@ func OpenTerminal(opts DialOpts, rows, cols uint32) (*TerminalSession, error) {
 	}
 	if !terminalSupported(pi) {
 		conn.Close()
-		return nil, fmt.Errorf("peer version %s does not advertise terminal support; requires terminal-enabled RustDesk 1.4.1 or newer", conn.PeerText(pi.GetVersion()))
+		return nil, fmt.Errorf("%w; requires terminal-enabled RustDesk 1.4.1 or newer", ErrNoTerminal)
 	}
 
 	return openTerminalOnConn(conn, rows, cols)

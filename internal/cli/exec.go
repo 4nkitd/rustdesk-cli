@@ -37,23 +37,34 @@ type execPeer struct {
 }
 
 type execHostResult struct {
-	ID         string `json:"id"`
-	Success    bool   `json:"success"`
-	ExitCode   *int   `json:"exit_code,omitempty"`
-	Output     string `json:"output"`
-	Error      string `json:"error,omitempty"`
-	DurationMs int64  `json:"duration_ms"`
+	Completion  string `json:"completion"`
+	FailureKind string `json:"failure_kind,omitempty"`
+	Truncated   bool   `json:"truncated"`
+	Merged      bool   `json:"merged"`
+	ID          string `json:"id"`
+	Success     bool   `json:"success"`
+	ExitCode    *int   `json:"exit_code,omitempty"`
+	Output      string `json:"output"`
+	Error       string `json:"error,omitempty"`
+	DurationMs  int64  `json:"duration_ms"`
 }
 
 func intPtr(value int) *int { return &value }
 
 type boundedOutputWriter struct {
-	buf   bytes.Buffer
-	limit int
+	truncated bool
+	buf       bytes.Buffer
+	limit     int
 }
 
 func (w *boundedOutputWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	remaining := w.limit - w.buf.Len()
+	if len(p) > remaining {
+		w.truncated = true
+	}
 	if remaining <= 0 {
 		return 0, fmt.Errorf("output exceeded %d bytes", w.limit)
 	}
@@ -67,6 +78,7 @@ func (w *boundedOutputWriter) Write(p []byte) (int, error) {
 func (w *boundedOutputWriter) String() string { return w.buf.String() }
 
 type execSummaryJSON struct {
+	Error   string           `json:"error,omitempty"`
 	Version int              `json:"version"`
 	Success bool             `json:"success"`
 	Results []execHostResult `json:"results"`
@@ -98,7 +110,7 @@ func newExecCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "exec [<flags>] -- <command...>",
 		Short: "run a command on selected machines",
-		Long:  "Run a POSIX shell command on selected Linux/macOS peers and report each host's result in deterministic ID order.",
+		Long:  "Run a command via POSIX sh (Linux/macOS) or Windows PowerShell and report each host's result in deterministic ID order.",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return usageErrorf("usage: rdcli exec [<flags>] -- <command...>")
@@ -120,7 +132,12 @@ func runExec(cmd *cobra.Command, args []string) error {
 }
 
 func runExecWith(cmd *cobra.Command, args []string, execute execHostExecutor) (err error) {
-	defer func() { err = emitJSONError(cmd, err) }()
+	printed := false
+	defer func() {
+		if !printed {
+			err = emitJSONError(cmd, err)
+		}
+	}()
 
 	if len(args) == 0 {
 		return usageErrorf("usage: rdcli exec [<flags>] -- <command...>")
@@ -260,18 +277,19 @@ func runExecWith(cmd *cobra.Command, args []string, execute execHostExecutor) (e
 		}
 	}
 	if isJSONFlag(cmd) {
-		summary := execSummaryJSON{Version: 1, Success: success, Results: results}
+		summary := execSummaryJSON{Version: 1, Success: success && auditErr == nil, Results: results}
+		if auditErr != nil {
+			summary.Error = "exec: completion audit failed"
+		}
+		printed = true
 		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(summary); err != nil {
 			return fmt.Errorf("exec: write results: %w", err)
 		}
 	} else if err := writeExecHuman(cmd, results); err != nil {
 		return fmt.Errorf("exec: write results: %w", err)
 	}
-	auditMu.Lock()
-	finalAuditErr := auditErr
-	auditMu.Unlock()
-	if finalAuditErr != nil {
-		return fmt.Errorf("exec: audit: %w", finalAuditErr)
+	if auditErr != nil {
+		return fmt.Errorf("exec: audit: %w", auditErr)
 	}
 	if !success {
 		return &SilentExitError{Code: 1}
@@ -461,7 +479,7 @@ func validateExecPeerID(id string) error {
 
 func runExecHost(parent context.Context, base execDialBase, host execPeer, password, command string, commandTimeout time.Duration) execHostResult {
 	start := time.Now()
-	result := execHostResult{ID: host.ID}
+	opened := false
 	hostCtx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
 	connectTimeout := base.Timeout
@@ -489,24 +507,53 @@ func runExecHost(parent context.Context, base execDialBase, host execPeer, passw
 	var output boundedOutputWriter
 	output.limit = maxExecOutputBytes
 	err := runShOneShotWithOptions(hostCtx, opts, command, shCommandOptions{}, commandTimeout, &output, func() {
+		opened = true
 		timer.Stop()
 	})
-	result.Output = output.String()
-	result.DurationMs = time.Since(start).Milliseconds()
-	if err == nil {
-		result.Success = true
-		result.ExitCode = intPtr(0)
-		return result
+	if err != nil && !opened && errors.Is(context.Cause(hostCtx), errExecConnectTimeout) {
+		err = fmt.Errorf("connect timed out after %s: %w", connectTimeout, context.DeadlineExceeded)
 	}
-	if errors.Is(err, context.Canceled) && errors.Is(context.Cause(hostCtx), errExecConnectTimeout) {
-		err = fmt.Errorf("connect timed out after %s", connectTimeout)
+	return commandResult(host.ID, start, &output, opened, err)
+}
+
+var errUnsupportedShell = errors.New("unsupported peer or interpreter")
+
+func commandResult(id string, start time.Time, output *boundedOutputWriter, opened bool, err error) execHostResult {
+	result := execHostResult{ID: id, Success: err == nil, Output: output.String(), DurationMs: time.Since(start).Milliseconds(), Merged: true, Truncated: output.truncated, Completion: "not_started"}
+	if opened {
+		result.Completion = "unknown"
 	}
-	result.Success = false
 	var exitStatus *CommandExitError
-	if errors.As(err, &exitStatus) {
+	var usage *UsageError
+	var timeout interface{ Timeout() bool }
+	switch {
+	case err == nil:
+		result.Completion = "confirmed"
+		result.ExitCode = intPtr(0)
+	case errors.As(err, &exitStatus):
+		result.Completion = "confirmed"
 		result.ExitCode = intPtr(exitStatus.Code)
+		result.FailureKind = "remote_exit"
+	case output.truncated:
+		result.FailureKind = "output_limit"
+	case errors.Is(err, errUnsupportedShell) || errors.Is(err, hbb.ErrNoTerminal):
+		result.Completion = "not_started"
+		result.FailureKind = "unsupported"
+	case isPolicyError(err):
+		result.FailureKind = "policy_denied"
+	case errors.As(err, &usage):
+		result.FailureKind = "usage"
+		result.Completion = "not_started"
+	case errors.Is(err, context.Canceled):
+		result.FailureKind = "cancelled"
+	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout():
+		result.FailureKind = "timeout"
+	default:
+		result.FailureKind = "transport"
 	}
-	result.Error = err.Error()
+	if err != nil {
+		result.Error = err.Error()
+	}
 	return result
 }
 

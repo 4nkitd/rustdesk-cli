@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -25,11 +26,13 @@ type shEnvVar struct {
 }
 
 type shCommandOptions struct {
-	Dir      string
-	HasDir   bool
-	Env      []shEnvVar
-	Stdin    []byte
-	HasStdin bool
+	Interpreter string
+	Args        []string
+	Dir         string
+	HasDir      bool
+	Env         []shEnvVar
+	Stdin       []byte
+	HasStdin    bool
 }
 
 type CommandExitError struct {
@@ -128,12 +131,27 @@ func shCDTarget(dir string) string {
 
 func shInnerScriptWithOptions(command, token string, opts shCommandOptions) string {
 	var script strings.Builder
-	if opts.HasStdin {
+	if opts.HasStdin || opts.Interpreter != "" {
 		script.WriteString("stty -echo </dev/tty 2>/dev/null || true\n")
 	} else {
 		script.WriteString("stty -echo\n")
 	}
 	script.WriteString("printf '\\036" + token + ":start\\037'\n")
+	if opts.Interpreter != "" {
+		script.WriteString(shBase64Heredoc([]byte(command), "RDCLI_SOURCE_"+token))
+		script.WriteString(shBase64DecoderProbe)
+		script.WriteString(`
+rdcli_source_ok=no
+if [ -n "$rdcli_dec" ]; then
+ rdcli_source=$(printf '%s\n' "$rdcli_b64" | $rdcli_dec && printf .) && {
+  rdcli_source=${rdcli_source%.}
+  if command -v sha256sum >/dev/null; then rdcli_hash=sha256sum; else rdcli_hash='shasum -a 256'; fi
+  rdcli_actual=$(printf '%s' "$rdcli_source" | $rdcli_hash) &&
+   [ "${rdcli_actual%% *}" = '` + fmt.Sprintf("%x", sha256.Sum256([]byte(command))) + `' ] && rdcli_source_ok=yes
+ }
+fi
+`)
+	}
 	if opts.HasStdin {
 		// The delimiter contains "_" and "-", which cannot occur in standard
 		// base64, so it is unique and cannot collide with the encoded payload.
@@ -150,16 +168,26 @@ func shInnerScriptWithOptions(command, token string, opts shCommandOptions) stri
 	// Assignments prefix the remote command only, so --env cannot overwrite
 	// the wrapper's own decoder/base64/status variables in this shell.
 	assignments := shEnvAssignments(opts.Env)
+	invoke := "sh -c " + shQuote(command)
+	if opts.Interpreter != "" {
+		script.WriteString("[ \"$rdcli_source_ok\" = yes ] || { printf 'rdcli: script verification failed\\n' >&2; exit 125; }\n")
+		invoke = `sh -c "$rdcli_source" rdcli-script`
+		for _, arg := range opts.Args {
+			invoke += " " + shQuote(arg)
+		}
+		if !opts.HasStdin {
+			invoke += " </dev/null"
+		}
+	}
 	if opts.HasStdin {
 		script.WriteString("if [ -n \"$rdcli_dec\" ]; then\n")
-		script.WriteString("printf '%s\\n' \"$rdcli_b64\" | $rdcli_dec | " + assignments +
-			"sh -c " + shQuote(command) + "\n")
+		script.WriteString("printf '%s\\n' \"$rdcli_b64\" | $rdcli_dec | " + assignments + invoke + "\n")
 		script.WriteString("else\n")
 		script.WriteString("printf 'rdcli: base64 decoder is unavailable\\n' >&2\n")
 		script.WriteString("exit 1\n")
 		script.WriteString("fi\n")
 	} else {
-		script.WriteString(assignments + "sh -c " + shQuote(command) + "\n")
+		script.WriteString(assignments + invoke + "\n")
 	}
 	script.WriteString(")\n")
 	script.WriteString("rdcli_status=$?\n")
@@ -186,11 +214,11 @@ func shScriptHasLine(script, line string) bool {
 }
 
 func shCommandScriptWithOptions(command, token string, opts shCommandOptions) string {
-	if !opts.HasDir && len(opts.Env) == 0 && !opts.HasStdin {
+	if !opts.HasDir && len(opts.Env) == 0 && !opts.HasStdin && opts.Interpreter == "" {
 		return shCommandScript(command, token)
 	}
 	inner := shInnerScriptWithOptions(command, token, opts)
-	if !opts.HasStdin {
+	if !opts.HasStdin && opts.Interpreter == "" {
 		return "sh -c " + shQuote(inner) + "\r\n"
 	}
 	// Send the script as a heredoc so no single large argument or PTY input
@@ -255,7 +283,7 @@ func readShCompletion(input io.Reader, output io.Writer, token string) error {
 				if j := bytes.IndexByte(status, '\x1f'); j >= 0 {
 					code, err := strconv.Atoi(string(status[:j]))
 					if err != nil || j == 0 || j > 3 || code < 0 || code > 255 || bytes.IndexFunc(status[:j], func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
-						return fmt.Errorf("invalid remote command completion status %q", status[:j])
+						return fmt.Errorf("invalid remote command completion status")
 					}
 					if code != 0 {
 						return &CommandExitError{Code: code}
@@ -265,7 +293,11 @@ func readShCompletion(input io.Reader, output io.Writer, token string) error {
 				if len(status) > 3 {
 					return fmt.Errorf("invalid remote command completion status")
 				}
-			} else if count := len(pending) - len(end) + 1; count > 0 {
+			} else {
+				count := len(pending)
+				if i := bytes.LastIndexByte(pending, end[0]); i >= 0 && bytes.HasPrefix(end, pending[i:]) {
+					count = i
+				}
 				if err := write(pending[:count]); err != nil {
 					return err
 				}

@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,7 +25,7 @@ func newShCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sh [<ref>] [command]",
 		Short: "remote shell session or command execution",
-		Long:  "Open an interactive remote terminal, or run a command using POSIX sh on Linux/macOS.\nOne-shot completion and exit status are confirmed by the command, not output silence.",
+		Long:  "Open an interactive terminal, or run one command with POSIX sh (Linux/macOS) or Windows PowerShell. Use --script FILE --interpreter sh|powershell -- [args...] for a script. PTY output is merged; --json requires a command or script.",
 		RunE:  runSh,
 	}
 	cmd.Flags().Duration("idle", 300*time.Millisecond, "ignored; completion requires a command status")
@@ -32,15 +34,38 @@ func newShCmd() *cobra.Command {
 	cmd.Flags().Bool("stdin", false, "forward local standard input to a one-shot remote command (at most 1 MiB)")
 	cmd.Flags().String("cd", "", "remote working directory for a one-shot command")
 	cmd.Flags().StringArray("env", nil, "set a remote environment variable KEY=VALUE for a one-shot command (repeatable)")
+	cmd.Flags().String("script", "", "UTF-8 local script file or - for stdin (64 KiB maximum)")
+	cmd.Flags().String("interpreter", "", "required with --script: sh or powershell")
 	return cmd
 }
 
 func runSh(cmd *cobra.Command, args []string) (err error) {
 	started := time.Now()
 	var peerID string
+	var output boundedOutputWriter
+	output.limit = maxExecOutputBytes
+	opened := false
 	defer func() {
-		err = finishAudit(cmd, started, AuditEvent{Action: "sh", PeerID: peerID, Server: getServerFlag(cmd)}, err)
+		r := commandResult(peerID, started, &output, opened, err)
+		err = finishAudit(cmd, started, AuditEvent{Action: "sh", PeerID: peerID, Server: getServerFlag(cmd), ExitCode: r.ExitCode}, err)
+		if isJSONFlag(cmd) {
+			if err != nil && r.Success {
+				r.Success = false
+				r.FailureKind = "audit"
+				r.Error = err.Error()
+			}
+			if e := json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
+				Version int `json:"version"`
+				execHostResult
+			}{1, r}); e != nil {
+				err = fmt.Errorf("write result: %w", e)
+			}
+		}
 	}()
+	file, _ := cmd.Flags().GetString("script")
+	if flagBoolTrue(cmd, "password-stdin") && (file == "-" || flagBoolTrue(cmd, "stdin")) || file == "-" && flagBoolTrue(cmd, "stdin") {
+		return usageErrorf("stdin may be used only once")
+	}
 	if err := enforcePolicyOperation(cmd, "exec"); err != nil {
 		return err
 	}
@@ -58,15 +83,15 @@ func runSh(cmd *cobra.Command, args []string) (err error) {
 
 	rawEnv, _ := cmd.Flags().GetStringArray("env")
 	oneShotFlags := cmd.Flags().Changed("stdin") || cmd.Flags().Changed("cd") || len(rawEnv) > 0
-	interactive := len(remArgs) == 0
+	interactive := len(remArgs) == 0 && !cmd.Flags().Changed("script")
 	var (
 		command     string
 		timeout     time.Duration
 		commandOpts shCommandOptions
 	)
 	if interactive {
-		if oneShotFlags {
-			return usageErrorf("--stdin, --cd, and --env require a remote command")
+		if oneShotFlags || isJSONFlag(cmd) || cmd.Flags().Changed("interpreter") {
+			return usageErrorf("--json, --stdin, --cd, --interpreter and --env require a remote command or script")
 		}
 	} else {
 		command = strings.Join(remArgs, " ")
@@ -77,6 +102,14 @@ func runSh(cmd *cobra.Command, args []string) (err error) {
 		commandOpts, err = shOptionsFromFlags(cmd)
 		if err != nil {
 			return err
+		}
+		if cmd.Flags().Changed("script") {
+			command, err = loadScript(cmd, file, remArgs, &commandOpts)
+			if err != nil {
+				return err
+			}
+		} else if cmd.Flags().Changed("interpreter") {
+			return usageErrorf("--interpreter requires --script")
 		}
 		if strings.ContainsRune(command, 0) {
 			return fmt.Errorf("shell command cannot contain NUL bytes")
@@ -101,7 +134,17 @@ func runSh(cmd *cobra.Command, args []string) (err error) {
 	if interactive {
 		return runShInteractiveContext(ctx, opts)
 	}
-	return runShOneShotWithOptions(ctx, opts, command, commandOpts, timeout, cmd.OutOrStdout(), nil)
+	out := cmd.OutOrStdout()
+	if isJSONFlag(cmd) || commandOpts.Interpreter != "" {
+		out = &output
+	}
+	err = runShOneShotWithOptions(ctx, opts, command, commandOpts, timeout, out, func() { opened = true })
+	if !isJSONFlag(cmd) && commandOpts.Interpreter != "" {
+		if _, e := io.WriteString(cmd.OutOrStdout(), output.String()); e != nil {
+			return e
+		}
+	}
+	return err
 }
 
 func shOptionsFromFlags(cmd *cobra.Command) (shCommandOptions, error) {
@@ -231,7 +274,7 @@ func runShOneShotWithOptions(ctx context.Context, opts hbb.DialOpts, command str
 		rows = 24
 	}
 
-	ts, err := hbb.OpenTerminal(opts, uint32(rows), uint32(cols))
+	ts, err := hbb.OpenTerminal(opts, uint32(rows), uint32(max(cols, 120)))
 	if err != nil {
 		return err
 	}
@@ -242,19 +285,36 @@ func runShOneShotWithOptions(ctx context.Context, opts hbb.DialOpts, command str
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	switch strings.ToLower(ts.Platform()) {
-	case "linux", "mac os", "macos":
-	default:
-		return fmt.Errorf("one-shot commands require a POSIX shell on Linux/macOS; peer platform is %q", ts.Platform())
-	}
 	if err := ts.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return err
 	}
 	stop := context.AfterFunc(ctx, func() { ts.Close() })
 	defer stop()
-	err = executeShCommandWithOptions(ts, output, command, commandOpts)
-	if ctx.Err() != nil {
+	err = executeTerminal(ts, ts.Platform(), output, command, commandOpts)
+	var status *CommandExitError
+	if ctx.Err() != nil && err != nil && !errors.As(err, &status) {
 		return ctx.Err()
 	}
+	var terminalStatus *hbb.TerminalExitError
+	if errors.As(err, &terminalStatus) {
+		return errors.New("terminal exited before command completion was confirmed")
+	}
 	return err
+}
+
+func executeTerminal(ts io.ReadWriter, platform string, out io.Writer, command string, opts shCommandOptions) error {
+	switch strings.ToLower(platform) {
+	case "windows":
+		if opts.Interpreter == "sh" {
+			return errUnsupportedShell
+		}
+		return executePowerShell(ts, out, command, opts)
+	case "linux", "mac os", "macos":
+		if opts.Interpreter == "powershell" {
+			return errUnsupportedShell
+		}
+		return executeShCommandWithOptions(ts, out, command, opts)
+	default:
+		return errUnsupportedShell
+	}
 }
