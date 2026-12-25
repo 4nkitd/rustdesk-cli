@@ -95,6 +95,7 @@ func TestUploadAdaptiveCompressionProbesAfterIncompressibleBlock(t *testing.T) {
 				}}}); err != nil {
 					t.Error(err)
 				}
+				serveUploadListing(t, sc, "/remote", req.Files...)
 				return
 			}
 		}
@@ -195,6 +196,7 @@ func TestUploadAdaptiveCompressionKeepsCompressibleTextCompressed(t *testing.T) 
 				}}}); err != nil {
 					t.Error(err)
 				}
+				serveUploadListing(t, sc, "/remote", req.Files...)
 				return
 			}
 		}

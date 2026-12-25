@@ -189,27 +189,22 @@ func TestFileReadDir(t *testing.T) {
 
 func expectCreateDir(t *testing.T, sc *SecureConn, path string) {
 	t.Helper()
+	resumeResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Dir{Dir: &pb.FileDirectory{Path: "/home"}}})
+	serveUploadListing(t, sc, "/", &pb.FileEntry{Name: "remote", EntryType: pb.FileType_Dir})
+	serveUploadListing(t, sc, path)
+}
+
+func serveUploadListing(t *testing.T, sc *SecureConn, path string, entries ...*pb.FileEntry) {
+	t.Helper()
 	msg, err := readProtoMessage(sc)
 	if err != nil {
-		t.Fatalf("read create request: %v", err)
+		t.Fatalf("read listing request: %v", err)
 	}
-	fa := msg.GetFileAction()
-	if fa == nil || fa.GetCreate() == nil {
-		t.Fatalf("expected create action for %s, got %T", path, msg.GetUnion())
+	r := msg.GetFileAction().GetReadDir()
+	if r.GetPath() != path || !r.GetIncludeHidden() {
+		t.Fatalf("expected listing for %s, got %v", path, r)
 	}
-	if fa.GetCreate().GetPath() != path {
-		t.Fatalf("create path got %q, want %q", fa.GetCreate().GetPath(), path)
-	}
-	resp := &pb.Message{
-		Union: &pb.Message_FileResponse{
-			FileResponse: &pb.FileResponse{
-				Union: &pb.FileResponse_Done{
-					Done: &pb.FileTransferDone{Id: fa.GetCreate().GetId()},
-				},
-			},
-		},
-	}
-	_ = writeProtoMessage(sc, resp)
+	resumeResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Dir{Dir: &pb.FileDirectory{Path: path, Entries: entries}}})
 }
 
 func TestFileSendNoOverwrite(t *testing.T) {
@@ -257,6 +252,7 @@ func TestFileSendNoOverwrite(t *testing.T) {
 						t.Errorf("expected job-level Done with file_num=1")
 					}
 					_ = writeProtoMessage(sc, &pb.Message{Union: &pb.Message_FileResponse{FileResponse: fr}})
+					serveUploadListing(t, sc, "/remote", req.Files...)
 					return
 				}
 			}
@@ -357,7 +353,7 @@ func TestFileSendWithOverwrite(t *testing.T) {
 					t.Errorf("expected job-level Done with file_num=1")
 				}
 				_ = writeProtoMessage(sc, &pb.Message{Union: &pb.Message_FileResponse{FileResponse: fr}})
-				t.Logf("DEBUG got done file_num=%d", fr.GetDone().GetFileNum())
+				serveUploadListing(t, sc, "/remote", req.Files...)
 				return
 			}
 		}
@@ -419,7 +415,7 @@ func TestFileSendSkip(t *testing.T) {
 			},
 		}
 		_ = writeProtoMessage(sc, skip)
-		// Client should skip the file entirely and send no blocks; expect done.
+		// A skipped upload is not a confirmed overwrite.
 		for {
 			msg2, err := readProtoMessage(sc)
 			if err != nil {
@@ -446,9 +442,10 @@ func TestFileSendSkip(t *testing.T) {
 		t.Fatalf("NewFileTransfer failed: %v", err)
 	}
 	defer ft.Close()
-	if err := ft.Send(localFile, "/remote", false, nil); err != nil {
-		t.Fatalf("Send failed: %v", err)
+	if err := ft.Send(localFile, "/remote", false, nil); err == nil {
+		t.Fatal("peer skip reported success")
 	}
+	ft.Close()
 	<-done
 }
 
@@ -793,7 +790,7 @@ func TestFileSendRestartsUnverifiedUploadPrefix(t *testing.T) {
 					t.Errorf("expected job-level Done with file_num=1")
 				}
 				_ = writeProtoMessage(sc, &pb.Message{Union: &pb.Message_FileResponse{FileResponse: fr}})
-				t.Logf("DEBUG got done file_num=%d", fr.GetDone().GetFileNum())
+				serveUploadListing(t, sc, "/remote", req.Files...)
 				return
 			}
 		}

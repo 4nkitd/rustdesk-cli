@@ -80,6 +80,7 @@ func TestTransferPolicyUploadCompletion(t *testing.T) {
 						switch outcome {
 						case "ack":
 							writeProtoMessage(sc, &pb.Message{Union: &pb.Message_FileResponse{FileResponse: &pb.FileResponse{Union: &pb.FileResponse_Done{Done: done}}}})
+							serveUploadListing(t, sc, "/remote", &pb.FileEntry{Name: "payload.bin", EntryType: pb.FileType_File, Size: uint64(len(received))})
 						case "wrong file":
 							writeProtoMessage(sc, &pb.Message{Union: &pb.Message_FileResponse{FileResponse: &pb.FileResponse{Union: &pb.FileResponse_Done{Done: &pb.FileTransferDone{Id: id, FileNum: 0}}}}})
 						case "disk full":
@@ -187,6 +188,7 @@ func TestTransferPolicyUploadMultipleFiles(t *testing.T) {
 				}
 				resumeResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Done{Done: &pb.FileTransferDone{Id: req.GetId() + 1, FileNum: d.GetFileNum()}}})
 				resumeResponse(sc, fr)
+				serveUploadListing(t, sc, "/remote", req.Files...)
 				return
 			}
 		}

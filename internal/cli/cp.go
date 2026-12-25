@@ -18,12 +18,13 @@ import (
 const cpProgressInterval = 100 * time.Millisecond
 
 type cpSummaryJSON struct {
-	Version    int    `json:"version"`
-	Success    bool   `json:"success"`
-	Direction  string `json:"direction"`
-	Files      int    `json:"files"`
-	Bytes      int64  `json:"bytes"`
-	DurationMs int64  `json:"duration_ms"`
+	Destinations []hbb.TransferResult `json:"destinations"`
+	Version      int                  `json:"version"`
+	Success      bool                 `json:"success"`
+	Direction    string               `json:"direction"`
+	Files        int                  `json:"files"`
+	Bytes        int64                `json:"bytes"`
+	DurationMs   int64                `json:"duration_ms"`
 }
 
 func newCpCmd() *cobra.Command {
@@ -39,6 +40,8 @@ func newCpCmd() *cobra.Command {
 	cmd.Flags().Bool("skip", false, "skip existing destination files")
 	cmd.Flags().Bool("include-hidden", false, "include hidden files and directories")
 	cmd.Flags().Bool("quiet", false, "suppress progress and completion messages on stderr")
+	cmd.Flags().Bool("verify", false, "compare SHA-256 with a second remote read (requires download permission)")
+	cmd.MarkFlagsMutuallyExclusive("verify", "skip")
 	cmd.MarkFlagsMutuallyExclusive("overwrite", "skip")
 	return cmd
 }
@@ -62,6 +65,9 @@ func runCp(cmd *cobra.Command, args []string) (err error) {
 		return usageErrorf("usage: rdcli cp [<ref>] <src> <dst>")
 	}
 	src, dst := remArgs[0], remArgs[1]
+	if src == "" || dst == "" {
+		return usageErrorf("source and destination paths must not be empty")
+	}
 	recursive, _ := cmd.Flags().GetBool("recursive")
 	direction, _ := cmd.Flags().GetString("direction")
 	resume, _ := cmd.Flags().GetBool("resume")
@@ -114,7 +120,7 @@ func runCp(cmd *cobra.Command, args []string) (err error) {
 		return fmt.Errorf("cp: %w", err)
 	}
 	defer ft.Close()
-	policy := hbb.TransferPolicy{Existing: "error", Resume: resume, IncludeHidden: includeHidden}
+	policy := hbb.TransferPolicy{Existing: "error", Resume: resume, IncludeHidden: includeHidden, Verify: flagBoolTrue(cmd, "verify")}
 	if overwrite {
 		policy.Existing = "overwrite"
 	}
@@ -164,6 +170,9 @@ func runCp(cmd *cobra.Command, args []string) (err error) {
 	if up {
 		err = ft.Send(src, dst, recursive, progress)
 	} else {
+		if recursive && !strings.HasSuffix(dst, string(os.PathSeparator)) {
+			dst += string(os.PathSeparator)
+		}
 		err = ft.Receive(src, dst, progress)
 	}
 	if err != nil {
@@ -179,12 +188,13 @@ func runCp(cmd *cobra.Command, args []string) (err error) {
 	}
 	if isJSONFlag(cmd) {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(cpSummaryJSON{
-			Version:    1,
-			Success:    true,
-			Direction:  directionName,
-			Files:      filesDone,
-			Bytes:      doneBytes,
-			DurationMs: elapsed.Milliseconds(),
+			Destinations: ft.Results,
+			Version:      1,
+			Success:      true,
+			Direction:    directionName,
+			Files:        filesDone,
+			Bytes:        doneBytes,
+			DurationMs:   elapsed.Milliseconds(),
 		})
 	}
 	return nil

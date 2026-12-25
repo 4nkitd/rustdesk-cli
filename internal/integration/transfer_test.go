@@ -44,14 +44,22 @@ func runTransferCases(t *testing.T, h cliHarness) {
 				}
 				fixture := newPeerFixtureVersion(t, version, pb.ConnType_FILE_TRANSFER, "", uploadResponse(content, acknowledge))
 				start := time.Now()
-				result := fixture.run(t, h, "cp", fixtureID, "--direction", "up", "--overwrite", local, transferRemoteDir)
+				result := fixture.run(t, h, "cp", fixtureID, "--direction", "up", "--overwrite", "--verify", "--json", local, transferRemoteDir+"/renamed.py")
 				if elapsed := time.Since(start); elapsed > 5*time.Second {
 					t.Fatalf("transfer exceeded its bounded timeout: %s", elapsed)
 				}
-				if result.stdout != "" {
-					t.Fatalf("unexpected transfer stdout: %q", result.stdout)
+				var summary struct {
+					Success      bool
+					Destinations []hbb.TransferResult
+				}
+				requireJSON(t, result.stdout, &summary)
+				if summary.Success != acknowledge {
+					t.Fatal(result.stdout)
 				}
 				if acknowledge {
+					if len(summary.Destinations) != 1 || summary.Destinations[0] != (hbb.TransferResult{Path: transferRemoteDir + "/renamed.py", Type: "file", Bytes: uint64(len(content)), Verification: "sha256_readback"}) {
+						t.Fatal(result.stdout)
+					}
 					result.requireCode(t, 0)
 					if !strings.Contains(result.stderr, "copied in ") {
 						t.Fatalf("missing acknowledged success: %s", result.stderr)
@@ -70,7 +78,7 @@ func runTransferCases(t *testing.T, h cliHarness) {
 		t.Run("cp download "+version, func(t *testing.T) {
 			fixture := newPeerFixtureVersion(t, version, pb.ConnType_FILE_TRANSFER, "", downloadResponse(content))
 			destination := t.TempDir()
-			result := fixture.run(t, h, "cp", fixtureID, "--direction", "down", transferRemoteDir+"/"+transferName, destination)
+			result := fixture.run(t, h, "cp", fixtureID, "--direction", "down", "--verify", transferRemoteDir+"/"+transferName, destination)
 			result.requireCode(t, 0)
 			if result.stdout != "" || !strings.Contains(result.stderr, "copied in ") {
 				t.Fatalf("unexpected download output: stdout=%q stderr=%q", result.stdout, result.stderr)
@@ -92,28 +100,27 @@ func runTransferCases(t *testing.T, h cliHarness) {
 
 func uploadResponse(content []byte, acknowledge bool) func(*hbb.SecureConn) error {
 	return func(sc *hbb.SecureConn) error {
+		if err := writeFileResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Dir{Dir: &pb.FileDirectory{Path: "/home"}}}); err != nil {
+			return err
+		}
+		if err := listing(sc, "/", &pb.FileEntry{Name: strings.TrimPrefix(transferRemoteDir, "/"), EntryType: pb.FileType_Dir}); err != nil {
+			return err
+		}
+		if err := listing(sc, transferRemoteDir); err != nil {
+			return err
+		}
 		message := &pb.Message{}
 		if err := readProto(sc, message); err != nil {
 			return err
 		}
-		create := message.GetFileAction().GetCreate()
-		if create == nil || create.GetPath() != transferRemoteDir || create.GetId() <= 0 {
-			return errors.New("expected destination directory creation")
-		}
-		if err := writeFileResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Done{Done: &pb.FileTransferDone{Id: create.GetId()}}}); err != nil {
-			return err
-		}
-		if err := readProto(sc, message); err != nil {
-			return err
-		}
 		request := message.GetFileAction().GetReceive()
-		if request == nil || request.GetId() <= 0 || request.GetId() == create.GetId() || request.GetPath() != transferRemoteDir ||
+		if request == nil || request.GetId() <= 0 || request.GetPath() != transferRemoteDir ||
 			request.GetFileNum() != 0 || request.GetTotalSize() != uint64(len(content)) || len(request.GetFiles()) != 1 {
 			return errors.New("unexpected upload receive request")
 		}
 		id := request.GetId()
 		entry := request.GetFiles()[0]
-		if entry.GetName() != transferName || entry.GetSize() != uint64(len(content)) || entry.GetModifiedTime() != transferModified || entry.GetEntryType() != pb.FileType_File {
+		if entry.GetName() != "renamed.py" || entry.GetSize() != uint64(len(content)) || entry.GetModifiedTime() != transferModified || entry.GetEntryType() != pb.FileType_File {
 			return errors.New("unexpected upload entry metadata")
 		}
 		if err := readProto(sc, message); err != nil {
@@ -172,6 +179,10 @@ func uploadResponse(content []byte, acknowledge bool) func(*hbb.SecureConn) erro
 				if err := writeFileResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Done{Done: &pb.FileTransferDone{Id: id, FileNum: 1}}}); err != nil {
 					return err
 				}
+				if err := listing(sc, transferRemoteDir, entry); err != nil {
+					return err
+				}
+				return sendFixture(sc, received, transferRemoteDir+"/renamed.py")
 			}
 			// Withholding ACK keeps the connection open until the CLI's own transfer deadline closes it.
 			return expectPeerEOF(sc)
@@ -179,41 +190,62 @@ func uploadResponse(content []byte, acknowledge bool) func(*hbb.SecureConn) erro
 	}
 }
 
+func listing(sc *hbb.SecureConn, path string, entries ...*pb.FileEntry) error {
+	m := &pb.Message{}
+	if err := readProto(sc, m); err != nil {
+		return err
+	}
+	r := m.GetFileAction().GetReadDir()
+	if r.GetPath() != path || !r.GetIncludeHidden() {
+		return fmt.Errorf("expected hidden-inclusive listing %s, got %v", path, m.GetFileAction())
+	}
+	return writeFileResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Dir{Dir: &pb.FileDirectory{Path: path, Entries: entries}}})
+}
+
 func downloadResponse(content []byte) func(*hbb.SecureConn) error {
 	return func(sc *hbb.SecureConn) error {
-		message := &pb.Message{}
-		if err := readProto(sc, message); err != nil {
-			return err
-		}
-		request := message.GetFileAction().GetSend()
-		if request == nil || request.GetId() <= 0 || request.GetPath() != transferRemoteDir+"/"+transferName || request.GetFileType() != pb.FileTransferSendRequest_Generic {
-			return errors.New("unexpected download send request")
-		}
-		id := request.GetId()
-		if err := writeFileResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Dir{Dir: &pb.FileDirectory{Id: id, Entries: []*pb.FileEntry{
-			{EntryType: pb.FileType_File, Size: uint64(len(content)), ModifiedTime: transferModified},
-		}}}}); err != nil {
-			return err
-		}
-		if err := writeFileResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Digest{Digest: &pb.FileTransferDigest{
-			Id: id, FileNum: 0, FileSize: uint64(len(content)), LastModified: transferModified,
-		}}}); err != nil {
-			return err
-		}
-		if err := expectFreshConfirm(sc, id); err != nil {
-			return err
-		}
-		for offset := 0; offset < len(content); offset += transferBlockSize {
-			data := content[offset:min(offset+transferBlockSize, len(content))]
-			if err := writeFileResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Block{Block: &pb.FileTransferBlock{Id: id, FileNum: 0, Data: data}}}); err != nil {
+		for range 2 {
+			if err := sendFixture(sc, content, transferRemoteDir+"/"+transferName); err != nil {
 				return err
 			}
 		}
-		if err := writeFileResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Done{Done: &pb.FileTransferDone{Id: id, FileNum: 1}}}); err != nil {
-			return err
-		}
 		return expectPeerEOF(sc)
 	}
+}
+
+func sendFixture(sc *hbb.SecureConn, content []byte, path string) error {
+	message := &pb.Message{}
+	if err := readProto(sc, message); err != nil {
+		return err
+	}
+	request := message.GetFileAction().GetSend()
+	if request == nil || request.GetId() <= 0 || request.GetPath() != path || request.GetFileType() != pb.FileTransferSendRequest_Generic {
+		return errors.New("unexpected download send request")
+	}
+	id := request.GetId()
+	if err := writeFileResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Dir{Dir: &pb.FileDirectory{Id: id, Entries: []*pb.FileEntry{
+		{EntryType: pb.FileType_File, Size: uint64(len(content)), ModifiedTime: transferModified},
+	}}}}); err != nil {
+		return err
+	}
+	if err := writeFileResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Digest{Digest: &pb.FileTransferDigest{
+		Id: id, FileNum: 0, FileSize: uint64(len(content)), LastModified: transferModified,
+	}}}); err != nil {
+		return err
+	}
+	if err := expectFreshConfirm(sc, id); err != nil {
+		return err
+	}
+	for offset := 0; offset < len(content); offset += transferBlockSize {
+		data := content[offset:min(offset+transferBlockSize, len(content))]
+		if err := writeFileResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Block{Block: &pb.FileTransferBlock{Id: id, FileNum: 0, Data: data}}}); err != nil {
+			return err
+		}
+	}
+	if err := writeFileResponse(sc, &pb.FileResponse{Union: &pb.FileResponse_Done{Done: &pb.FileTransferDone{Id: id, FileNum: 1}}}); err != nil {
+		return err
+	}
+	return nil
 }
 
 func expectFreshConfirm(sc *hbb.SecureConn, id int32) error {

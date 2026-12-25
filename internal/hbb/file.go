@@ -1,6 +1,7 @@
 package hbb
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -36,17 +37,20 @@ type ProgressFunc func(filesDone, filesTotal int, doneBytes, totalBytes int64)
 
 // FileTransfer is a file-transfer session with a peer.
 type FileTransfer struct {
-	conn             *Conn
-	overwriteEnabled bool
-	resumeEnabled    bool
-	nextID           int32
-	policy           TransferPolicy
+	conn                 *Conn
+	overwriteEnabled     bool
+	resumeEnabled        bool
+	nextID               int32
+	policy               TransferPolicy
+	Results              []TransferResult
+	loginListingConsumed bool
 }
 
 type TransferPolicy struct {
 	Existing      string
 	Resume        bool
 	IncludeHidden bool
+	Verify        bool
 }
 
 func (ft *FileTransfer) SetPolicy(policy TransferPolicy) error {
@@ -144,12 +148,16 @@ func (ft *FileTransfer) sendDone(id int32, fileNum int32) error {
 
 // ReadDir lists a remote directory.
 func (ft *FileTransfer) ReadDir(path string) (*pb.FileDirectory, error) {
+	return ft.readDir(path, ft.policy.IncludeHidden)
+}
+
+func (ft *FileTransfer) readDir(path string, hidden bool) (*pb.FileDirectory, error) {
 	if err := ft.conn.sc.SetDeadline(time.Now().Add(ft.transferTimeout())); err != nil {
 		return nil, err
 	}
 	defer ft.conn.sc.SetDeadline(time.Time{})
 	if err := ft.conn.Send(&pb.Message{Union: &pb.Message_FileAction{FileAction: &pb.FileAction{
-		Union: &pb.FileAction_ReadDir{ReadDir: &pb.ReadDir{Path: path}},
+		Union: &pb.FileAction_ReadDir{ReadDir: &pb.ReadDir{Path: path, IncludeHidden: hidden}},
 	}}}); err != nil {
 		return nil, err
 	}
@@ -224,6 +232,9 @@ func (ft *FileTransfer) CreateDir(path string) error {
 }
 
 type job struct {
+	single     bool
+	localName  string
+	hashes     [][]byte
 	localPath  string
 	remotePath string
 	files      []*pb.FileEntry
@@ -296,17 +307,15 @@ func (b *transferListBudget) addDirectory(dir *pb.FileDirectory) error {
 	return nil
 }
 
-// Send uploads localPath to remoteDir. Directories are walked recursively
-// when recursive is true; each remote directory is created first and files
-// are pushed with one receive job per directory.
-func (ft *FileTransfer) Send(localPath, remoteDir string, recursive bool, progress ProgressFunc) error {
+func (ft *FileTransfer) Send(localPath, destination string, recursive bool, progress ProgressFunc) error {
+	ft.Results = nil
 	if ft.policy.Resume {
-		return errors.New("verified resume is supported for downloads only")
+		return errors.New("verified resume is unavailable")
 	}
 	if ft.policy.Existing == "skip" || ft.policy.Existing == "error" {
 		return errors.New("uploads require overwrite permission: peer protocol cannot guarantee atomic no-clobber or skip")
 	}
-	jobs, err := ft.buildSendJobs(localPath, remoteDir, recursive)
+	jobs, err := ft.buildSendJobs(localPath, destination, recursive)
 	if err != nil {
 		return err
 	}
@@ -316,7 +325,7 @@ func (ft *FileTransfer) Send(localPath, remoteDir string, recursive bool, progre
 	if len(jobs) == 0 {
 		return nil
 	}
-	if err := ft.ensureRemoteDirs(remoteDir, jobs); err != nil {
+	if err := ft.prepareUpload(destination, jobs); err != nil {
 		return err
 	}
 
@@ -339,12 +348,17 @@ func (ft *FileTransfer) Send(localPath, remoteDir string, recursive bool, progre
 
 	for _, j := range jobs {
 		if len(j.files) == 0 {
+			ft.Results = append(ft.Results, TransferResult{Path: j.remotePath, Type: "directory", Verification: "listing"})
 			continue
 		}
+		j.hashes = make([][]byte, len(j.files))
 		n, d, err := ft.sendJob(j, progress, filesDone, totalFiles, doneBytes, totalBytes)
 		filesDone += n
 		doneBytes += d
 		if err != nil {
+			return err
+		}
+		if err := ft.checkPlacement(j); err != nil {
 			return err
 		}
 		if progress != nil {
@@ -405,7 +419,7 @@ func (ft *FileTransfer) buildSendJobs(localPath, remoteDir string, recursive boo
 			return nil, err
 		}
 		success = true
-		return []job{{source: source, localPath: ".", remotePath: remoteDir, files: []*pb.FileEntry{localEntry(name, info)}, identities: []os.FileInfo{info}}}, nil
+		return []job{{source: source, single: true, localName: name, localPath: ".", remotePath: remoteDir, files: []*pb.FileEntry{localEntry(name, info)}, identities: []os.FileInfo{info}}}, nil
 	}
 	if !os.SameFile(fi, rootInfo) {
 		return nil, errors.New("upload directory changed while opening root")
@@ -522,42 +536,6 @@ func (s *uploadSource) readDirectory(path string, includeHidden bool, budget *tr
 	return sortedFiles, sortedIdentities, directories, nil
 }
 
-func (ft *FileTransfer) ensureRemoteDirs(remoteDir string, jobs []job) error {
-	seen := map[string]bool{}
-	var dirs []string
-	for _, j := range jobs {
-		p := j.remotePath
-		for {
-			if !seen[p] {
-				seen[p] = true
-				dirs = append(dirs, p)
-			}
-			if p == remoteDir {
-				break
-			}
-			parent := filepath.Dir(p)
-			if parent == p || len(parent) < len(remoteDir) {
-				break
-			}
-			p = parent
-		}
-	}
-	sort.Slice(dirs, func(a, b int) bool {
-		da := strings.Count(dirs[a], string(filepath.Separator))
-		db := strings.Count(dirs[b], string(filepath.Separator))
-		if da != db {
-			return da < db
-		}
-		return dirs[a] < dirs[b]
-	})
-	for _, d := range dirs {
-		if err := ft.CreateDir(d); err != nil && !strings.Contains(err.Error(), "exists") {
-			return fmt.Errorf("create remote dir %s: %w", d, err)
-		}
-	}
-	return nil
-}
-
 func (ft *FileTransfer) sendJob(j job, progress ProgressFunc, filesDone, totalFiles int, doneBytes, totalBytes int64) (int, int64, error) {
 	id := ft.nextJobID()
 	var total int64
@@ -591,14 +569,7 @@ func (ft *FileTransfer) sendJob(j job, progress ProgressFunc, filesDone, totalFi
 				return 0, 0, err
 			}
 			if d == nil {
-				filesDone++
-				doneBytes += int64(entry.GetSize())
-				sent += int64(entry.GetSize())
-				if progress != nil && fileIdx+1 < len(j.files) {
-					progress(filesDone, totalFiles, doneBytes, totalBytes)
-				}
-				fileIdx++
-				continue
+				return 0, 0, errors.New("peer skipped upload; replacement not confirmed")
 			}
 			if d.GetIsUpload() {
 				// The peer cannot prove the contents of an upload prefix, so always restart.
@@ -608,11 +579,19 @@ func (ft *FileTransfer) sendJob(j job, progress ProgressFunc, filesDone, totalFi
 				}
 			}
 		}
-		n, err := ft.streamFile(id, int32(fileIdx), j.source, filepath.Join(j.localPath, entry.GetName()), j.identities[fileIdx], entry, func(n int64) {
+		local := entry.GetName()
+		if j.single {
+			local = j.localName
+		}
+		var sum []byte
+		n, err := ft.streamFile(id, int32(fileIdx), j.source, filepath.Join(j.localPath, local), j.identities[fileIdx], entry, func(n int64) {
 			if progress != nil {
 				progress(filesDone, totalFiles, doneBytes+n, totalBytes)
 			}
-		})
+		}, &sum)
+		if j.hashes != nil {
+			j.hashes[fileIdx] = sum
+		}
 		if err != nil {
 			return 0, 0, err
 		}
@@ -719,7 +698,7 @@ func (ft *FileTransfer) waitUploadDigest(id int32, fileIdx int) (*pb.FileTransfe
 	}
 }
 
-func (ft *FileTransfer) streamFile(id, fileNum int32, source *uploadSource, path string, expected os.FileInfo, entry *pb.FileEntry, progress func(int64)) (int64, error) {
+func (ft *FileTransfer) streamFile(id, fileNum int32, source *uploadSource, path string, expected os.FileInfo, entry *pb.FileEntry, progress func(int64), sum *[]byte) (int64, error) {
 	if err := source.checkDirectories(filepath.Dir(path)); err != nil {
 		return 0, err
 	}
@@ -753,6 +732,10 @@ func (ft *FileTransfer) streamFile(id, fileNum int32, source *uploadSource, path
 		compressMode = -1
 	}
 	reader := io.LimitReader(f, int64(entry.GetSize()))
+	h := sha256.New()
+	if ft.policy.Verify {
+		reader = io.TeeReader(reader, h)
+	}
 	var sent int64
 	for {
 		n, rErr := io.ReadFull(reader, buf)
@@ -823,6 +806,7 @@ func (ft *FileTransfer) streamFile(id, fileNum int32, source *uploadSource, path
 			return 0, err
 		}
 	}
+	*sum = h.Sum(nil)
 	return sent, nil
 }
 

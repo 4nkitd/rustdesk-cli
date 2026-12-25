@@ -363,6 +363,12 @@ func (stage *downloadStage) close() {
 }
 
 func (ft *FileTransfer) receiveFiles(remotePath, localPath string, progress ProgressFunc) error {
+	ft.Results = nil
+	if ft.policy.Verify && ft.policy.Existing == "skip" {
+		return errors.New("cannot verify skipped downloads")
+	}
+	var sums [][]byte
+	single := false
 	if ft.policy.Resume {
 		return errors.New("download resume is unavailable: the protocol cannot prove remote-prefix freshness; retry a fresh transfer")
 	}
@@ -401,9 +407,14 @@ func (ft *FileTransfer) receiveFiles(remotePath, localPath string, progress Prog
 	}
 	finish := func() error {
 		name, entry := names[next], files[next]
+		result := TransferResult{Path: filepath.Join(root.Name(), name), Type: "file", Bytes: entry.GetSize(), Verification: "local_staging"}
 		if skipped {
+			result.Verification = "skipped"
+			result.Bytes = 0
 			doneBytes += int64(entry.GetSize())
 		} else if entry.GetEntryType() == pb.FileType_Dir {
+			result.Type = "directory"
+			result.Verification = "directory"
 			if info, err := root.Lstat(name); err == nil && !info.IsDir() {
 				return fmt.Errorf("download directory is not a directory: %s", name)
 			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -478,6 +489,10 @@ func (ft *FileTransfer) receiveFiles(remotePath, localPath string, progress Prog
 				}
 			}
 		}
+		ft.Results = append(ft.Results, result)
+		if ft.policy.Verify {
+			sums = append(sums, digestHash.Sum(nil))
+		}
 		next++
 		written, skipped, confirmed = 0, false, false
 		digestHash = sha256.New()
@@ -524,6 +539,7 @@ func (ft *FileTransfer) receiveFiles(remotePath, localPath string, progress Prog
 			files = u.Dir.GetEntries()
 			// RustDesk uses an empty entry name when the request names a single file.
 			if len(files) == 1 && files[0] != nil && files[0].GetName() == "" {
+				single = true
 				files[0].Name = filepath.Base(strings.ReplaceAll(remotePath, `\`, "/"))
 			}
 			root, names, err = downloadRoot(localPath, files)
@@ -546,6 +562,7 @@ func (ft *FileTransfer) receiveFiles(remotePath, localPath string, progress Prog
 			}
 			report()
 			if len(files) == 0 {
+				ft.Results = []TransferResult{{Path: root.Name(), Type: "directory", Verification: "directory"}}
 				return nil
 			}
 			stage, err = newDownloadStage(root)
@@ -650,6 +667,21 @@ func (ft *FileTransfer) receiveFiles(remotePath, localPath string, progress Prog
 				return err
 			}
 			if int(next) == len(files) {
+				if ft.policy.Verify {
+					for i, f := range files {
+						if f.EntryType != pb.FileType_File {
+							continue
+						}
+						p := remotePath
+						if !single {
+							p = strings.TrimRight(p, `/\`) + "/" + strings.ReplaceAll(f.Name, `\`, "/")
+						}
+						if err := ft.verifyReadback(p, f.Size, sums[i]); err != nil {
+							return err
+						}
+						ft.Results[i].Verification = "sha256_readback"
+					}
+				}
 				return nil
 			}
 		}
