@@ -84,21 +84,13 @@ func buildCLI(t *testing.T) cliHarness {
 func (h cliHarness) run(t *testing.T, args ...string) commandResult {
 	t.Helper()
 	home := t.TempDir()
+	return h.runHome(t, home, args...)
+}
+
+func (h cliHarness) runHome(t *testing.T, home string, args ...string) commandResult {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, h.binary, args...)
-	cmd.Dir = home
-	// An allowlist prevents inherited RDC_* values and GUI configuration paths from entering the CLI.
-	cmd.Env = []string{
-		"HOME=" + home, "USERPROFILE=" + home,
-		"RDC_CONFIG=" + filepath.Join(home, "config.toml"),
-		"XDG_CONFIG_HOME=" + home, "APPDATA=" + home, "LOCALAPPDATA=" + home,
-		"TMPDIR=" + home, "TEMP=" + home, "TMP=" + home,
-		"PATH=" + filepath.Dir(h.binary),
-	}
-	if runtime.GOOS == "windows" {
-		cmd.Env = append(cmd.Env, "SYSTEMROOT="+os.Getenv("SYSTEMROOT"))
-	}
+	cmd := h.command(ctx, home, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -120,6 +112,23 @@ func (h cliHarness) run(t *testing.T, args ...string) commandResult {
 		}
 	}
 	return result
+}
+
+func (h cliHarness) command(ctx context.Context, home string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, h.binary, args...)
+	cmd.Dir = home
+	// An allowlist prevents inherited RDC_* values and GUI configuration paths from entering the CLI.
+	cmd.Env = []string{
+		"HOME=" + home, "USERPROFILE=" + home,
+		"RDC_CONFIG=" + filepath.Join(home, "config.toml"),
+		"XDG_CONFIG_HOME=" + home, "APPDATA=" + home, "LOCALAPPDATA=" + home,
+		"TMPDIR=" + home, "TEMP=" + home, "TMP=" + home,
+		"PATH=" + filepath.Dir(h.binary),
+	}
+	if runtime.GOOS == "windows" {
+		cmd.Env = append(cmd.Env, "SYSTEMROOT="+os.Getenv("SYSTEMROOT"))
+	}
+	return cmd
 }
 
 func (r commandResult) requireCode(t *testing.T, want int) {
@@ -235,6 +244,10 @@ func newPeerFixture(t *testing.T, connType pb.ConnType, loginError string, handl
 }
 
 func newPeerFixtureVersion(t *testing.T, version string, connType pb.ConnType, loginError string, handler func(*hbb.SecureConn) error) peerFixture {
+	return platformFixture(t, "Linux", version, connType, loginError, handler)
+}
+
+func platformFixture(t *testing.T, platform, version string, connType pb.ConnType, loginError string, handler func(*hbb.SecureConn) error) peerFixture {
 	t.Helper()
 	serverPublic, serverPrivate, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -314,7 +327,7 @@ func newPeerFixtureVersion(t *testing.T, version string, connType pb.ConnType, l
 			}
 		}
 		response := &pb.LoginResponse{Union: &pb.LoginResponse_PeerInfo{PeerInfo: &pb.PeerInfo{
-			Version: version, Platform: "Linux", Hostname: "integration-fixture",
+			Version: version, Platform: platform, Hostname: "integration-fixture",
 			Features: &pb.Features{Terminal: true}, Displays: []*pb.DisplayInfo{{Width: 3, Height: 2}},
 		}}}
 		if loginError != "" {

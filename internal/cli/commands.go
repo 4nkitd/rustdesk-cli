@@ -24,6 +24,8 @@ func NewRootCmd() *cobra.Command {
 		newCpCmd(),
 		newShCmd(),
 		newExecCmd(),
+		newSessionCmd(),
+		newJobCmd(),
 		newDevicesCmd(),
 		newTagCmd(),
 		newImportGuiCmd(),
