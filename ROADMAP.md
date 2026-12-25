@@ -1,5 +1,10 @@
 # Release roadmap
 
+The v0.5.0 live owner holds one connection for `session use` and `job` commands.
+It never sends an attach request, persists terminal identity or restores jobs.
+The upstream reattachment blocker below still applies. Copy read-back uses
+another file-transfer request, not a resume checkpoint or shell.
+
 Each release requires regression tests, `go vet`, a fresh read-only code review,
 release notes, and a successful GitHub release build. Mock-protocol tests do not
 establish compatibility with a real RustDesk peer. Live tests need an explicitly

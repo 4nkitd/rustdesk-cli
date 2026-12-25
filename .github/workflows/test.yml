@@ -42,6 +42,15 @@ jobs:
         with:
           go-version: "1.27.5"
       - run: go test ${{ matrix.race }} ${{ matrix.packages }} -count=1 -timeout=120s
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+      - name: Windows encrypted automation and copy fixtures
+        if: runner.os == 'Windows'
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: go test ./internal/integration ./internal/hbb -run '^(TestAutomationCLI|TestWindowsUploadPlacement)$' -count=1 -timeout=120s -v
       - run: go vet ./...
       - name: Build and smoke-test CLI
         shell: bash

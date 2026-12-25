@@ -160,7 +160,7 @@ Source inspection used RustDesk commit [`53996e3c404ea5083df0775057e4149e4910208
 
 | Command or feature | Source/help contract to verify |
 |---|---|
-| `sh [command]` | POSIX `sh` one-shot execution on Linux/macOS uses random start/completion markers and the command's exit status. `--command-timeout` defaults to five minutes after opening the terminal. `--idle` is deprecated and ignored. Windows one-shot execution is rejected; interactive terminal support is separate. |
+| `sh [command]` | POSIX sh and Windows PowerShell use explicit completion and status. `--command-timeout` defaults to five minutes after opening the terminal. `--idle` is ignored. |
 | `cp` | Explicit `--direction up` or `--direction down` is required. Download defaults to no-clobber, with `--overwrite` or `--skip` as alternatives. Upload requires `--overwrite`; atomic remote no-clobber/skip is not promised. `--resume` is rejected for both directions before dialing; `--include-hidden` controls hidden entries. |
 | Downloads and resume rejection | The download implementation also rejects resume unconditionally. Fresh transfers create exclusive `.rdcli-download/part.download` staging, with directory mode `0700`, file mode `0600`, and ownership, type, identity and single-link file checks. No checkpoint adoption or persisted recovery. Pre-existing staging is never adopted or deleted; legacy partials/checkpoints are untouched. Local hashing provides no remote checksum guarantee. |
 | `screenshot` | RustDesk >= `1.4.0`, `--output <file>` required, PNG file only, zero-based `--display`, default no-clobber and explicit `--overwrite`. `--json` emits metadata, not image bytes. |
@@ -185,7 +185,7 @@ Fill one matrix row per scenario and transport. Use the candidate's help output 
 | Feature | Scenario ID, fixture sizes/hashes, display backend/scale if relevant, expected support |
 | Outcome | Expected/actual result, stdout/stderr evidence, exit code, elapsed time, cleanup result |
 
-Cover each advertised client artifact on its native OS/architecture. The v0.3.0 release workflow defines native Linux, macOS, and Windows amd64/arm64 builds plus help/version smoke checks; Windows jobs additionally run CLI/config/entrypoint package tests. The v0.3.0 release run recorded all six native build/smoke jobs and four OS test jobs (see [v0.3.0 evidence](#published-v030-evidence-2026-12-21)). Downloads fail closed on clients without supported ownership checks, including Windows; this is separate from Windows peer support. Use Windows, macOS and Linux peers where the feature claims support, with one-shot shell checks limited to Linux/macOS. Include peers below/at the screenshot `1.4.0` and terminal `1.4.1` boundaries, plus the current supported official release. Verify resume rejection locally regardless of peer capability. `internal/hbb/terminal.go` requires the advertised terminal feature; a version string alone is insufficient.
+Cover each advertised client artifact on its native OS/architecture. Windows jobs run CLI/config/entrypoint tests with selected encrypted automation and upload fixtures. Downloads fail closed on Windows clients. Verify the peer OS separately. Include peers below/at the screenshot `1.4.0` and terminal `1.4.1` boundaries plus the current official release. Check resume rejection locally. `internal/hbb/terminal.go` requires the advertised terminal feature; a version string alone is insufficient.
 
 ## Temporary setup and local checks
 
@@ -223,7 +223,7 @@ go build -trimpath -o "$FIXTURE_ROOT/bin/rdcli" ./cmd/rdcli
 `cp` requires explicit `-d up` or `-d down`; there is no direction inference in the command path. Verify omitted/invalid direction fails before connection. Upload additionally requires `--overwrite`, even for a fresh destination, because the protocol cannot guarantee atomic remote no-clobber. These templates require approval for their exact paths and overwrite scope:
 
 ```sh
-"$CANDIDATE" --server "$APPROVED_SERVER" -c "$APPROVED_PEER" cp -d up --overwrite "$LOCAL_FIXTURE" "$REMOTE_FIXTURE_ROOT"
+"$CANDIDATE" --server "$APPROVED_SERVER" -c "$APPROVED_PEER" cp -d up --overwrite "$LOCAL_FIXTURE" "$REMOTE_FIXTURE_ROOT/"
 "$CANDIDATE" --server "$APPROVED_SERVER" -c "$APPROVED_PEER" cp -d down "$REMOTE_FIXTURE_FILE" "$LOCAL_DOWNLOAD_ROOT"
 ```
 
@@ -243,7 +243,8 @@ Use a disposable terminal and only bounded commands. Record the peer shell and i
 
 - [ ] T1: Open an interactive terminal, print a synthetic marker, resize, and close it. Verify delivered dimensions, Unicode output, EOF/Ctrl-D, cancellation, and restoration of local terminal settings after both success and failure.
 - [ ] T2: On Linux/macOS, a POSIX one-shot command prints a marker, waits beyond the former idle interval, then prints a final marker. Confirm the internal completion marker, not silence, determines completion. Also test silent delays, no-output commands, shell quoting and `exec`. Verify `--command-timeout`, rejection of nonpositive timeouts and the ignored/deprecated `--idle` behavior. Keep an external bounded deadline for the run.
-- [ ] T3: Execute success and nonzero POSIX commands such as `exit 7`; assert local status 0 or the exact remote status 7 and final output drain. A disconnect, `TerminalError`, decompression failure or timeout must not become status 0. Distinguish command completion from shell/PTY closure. Verify Windows one-shot execution is rejected rather than claiming POSIX compatibility.
+- [ ] T3: Execute success and nonzero POSIX and Windows PowerShell commands such as `exit 7`. Assert local status, merged output and JSON. A disconnect, terminal error or timeout must not become status 0. Test native interpreter semantics separately from the real RustDesk ConPTY path.
+- [ ] T3a: With explicit session approval, measure cold and reused calls against one peer. Verify jobs never redial, busy refusal, close, expiry, lost completion, audit events and stale handle refusal. Check script argument quoting, cleanup and policy refusal with a synthetic source.
 - [ ] T4: Test chunked/compressed output, prompt/command echo, marker-like user output, stdout/stderr behavior through a PTY, and a final output frame arriving next to `TerminalClosed`. Document whether a PTY merges stdout/stderr; do not promise separation without evidence.
 - [ ] T5: Current-release check: help must not advertise attach/detach, persistence or saved terminal sessions. Mark live reattachment `BLOCKED`, not passed or implemented. Do not emulate attachment by opening terminal ID zero again.
 - [ ] T6: Deferred attach-only gate: before any future release advertises attachment, prove stale/unknown service or terminal identity fails without creating or remapping a shell. Then test approved same-session/process continuity, bounded replay, multiple terminal IDs, cross-peer denial and resize after replay. These scenarios remain deferred, not current E2E instructions.

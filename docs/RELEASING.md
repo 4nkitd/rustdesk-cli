@@ -62,8 +62,8 @@ Distribute `rdcli-licenses.tar.gz` alongside any redistributed binaries.
 macOS binaries are unsigned and are not notarized.
 
 Windows binaries are native builds on `windows-2025` (amd64) and
-`windows-11-arm` (arm64), smoke-tested with `version` and `--help`. One-shot
-shell commands, `tunnel --once`, and downloads (which fail closed where ownership
+`windows-11-arm` (arm64), smoke-tested with `version` and `--help`. CLI tests also
+exercise Windows PowerShell locally. `tunnel --once` and downloads (which fail closed where ownership
 checks are unavailable) remain explicitly unsupported there; `tunnel` listener
 mode is compiled but should be verified against an approved peer before use.
 

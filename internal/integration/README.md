@@ -3,10 +3,10 @@
 Run the bounded integration test from the repository root:
 
 ```sh
-go test ./internal/integration -run TestCLIEncryptedLoopback -count=1 -timeout=120s
+go test ./internal/integration -count=1 -timeout=120s
 ```
 
-The test builds `cmd/rdcli` once into a temporary directory, then invokes that binary for every case. Go's existing build and module caches are reused.
+Each top-level test builds `cmd/rdcli` in a temporary directory. `TestAutomationCLI` checks Windows protocol frames, JSON, process exits and multiple local invocations sharing one owner. Only the session cases share an isolated home. The timing comparison includes CLI startup and synthetic loopback traffic, not real network latency.
 
 Each CLI process receives a fresh temporary home and configuration path, with an environment allowlist that excludes inherited `RDC_*` values. All connection flags carry fixture credentials and loopback addresses. Forced relay routing avoids NAT probes to adjacent ports. The mock relay terminates the peer protocol itself; it does not connect to another machine.
 
@@ -16,7 +16,9 @@ Coverage includes successful and rejected `info --json`, screenshot JSON and exa
 
 Six `cp` cases advertise peer versions 1.4.1 and 1.4.9. Each version covers a 208,953-byte upload with matching completion ACK, an upload whose peer withholds ACK while keeping the socket open, and a download checked by SHA-256. Uploads validate source size/mtime digest, explicit zero-offset confirmation, block identity, reconstructed content hash, and exactly one job-level Done. Missing ACK must produce exit 1 within five seconds without the success message or completed-file progress. Downloads use the upstream empty entry name for a single file and check that no staging artifacts remain. The same binary build serves all thirteen cases.
 
-The fixture follows these upstream sources, checked on 2026-10-20:
+Successful uploads also check the parent/filename split, directory listings and SHA-256 read-back. Downloads require a second read with `--verify`. See RustDesk 1.5.5 [file placement](https://github.com/rustdesk/rustdesk/blob/1.5.5/libs/base/src/fs.rs#L779-L798) and [directory requests](https://github.com/rustdesk/rustdesk/blob/1.5.5/src/server/connection.rs#L3798-L3800).
+
+Earlier upstream sources, checked on 2026-10-20:
 
 - RustDesk [`1.4.1` connection handling](https://github.com/rustdesk/rustdesk/blob/1.4.1/src/server/connection.rs#L2738-L2750) and [`WriteDone` ACK/digest confirmation](https://github.com/rustdesk/rustdesk/blob/1.4.1/src/ui_cm_interface.rs#L823-L905).
 - RustDesk [`1.4.9` connection handling](https://github.com/rustdesk/rustdesk/blob/1.4.9/src/server/connection.rs#L3418-L3431) and [`WriteDone` ACK/digest confirmation](https://github.com/rustdesk/rustdesk/blob/1.4.9/src/ui_cm_interface.rs#L1047-L1132).

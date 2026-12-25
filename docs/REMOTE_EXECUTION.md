@@ -4,10 +4,9 @@ Operational guide for running commands and files on RustDesk peers with `rdcli`.
 
 ## Scope and evidence boundaries
 
-- **Source-researched, not live-verified.** This playbook documents the source/spec interface for the unreleased `exec`, hardened one-shot `sh`, policy, and audit features after v0.3.0. No live RustDesk peer interoperability is claimed. The approved live peer was offline for the v0.3.0 evidence, and mock/protocol tests do not establish real-peer compatibility. See [verification](VERIFICATION.md) and [compatibility](COMPATIBILITY.md).
-- **Published release.** v0.3.0 remains the current published release. Features marked unreleased here are not in published v0.3.0 binaries.
+- **Evidence.** This guide covers v0.5.0 interfaces. Neither protocol fixtures nor interpreter tests establish live RustDesk compatibility. See [verification](VERIFICATION.md).
 - **Trust model.** `rdcli` is a client, not a sandbox. `allow_exec` means the authenticated peer account may run commands. Policy limits what this CLI may request; it does not restrict what an allowed remote command can do.
-- **Platform limits.** One-shot `sh` and `exec` require Linux/macOS POSIX peers. Windows one-shot `sh` and `tunnel --once` remain unsupported on Windows clients; downloads fail closed where ownership checks are unavailable, including Windows. `--resume` is unavailable because the protocol cannot prove remote-prefix freshness.
+- **Platform limits.** The peer OS selects the shell. Windows clients cannot use `tunnel --once` or downloads. `--resume` is unavailable because the protocol cannot prove remote-prefix freshness.
 
 ## Credentials, files, and environment
 
@@ -110,13 +109,25 @@ timeout 90s env -i HOME=/var/lib/rdcli-deploy PATH=/usr/local/bin:/usr/bin:/bin 
 
 ## Hardened one-shot `sh`
 
-`rdcli sh [<ref>] [command]` opens an interactive PTY without a command and runs one POSIX command when a command is supplied. One-shot flags:
+`rdcli sh [<ref>] [command]` opens an interactive PTY without a command or script. One-shot flags:
 
 - `--stdin`: reads local stdin, bounded at 1 MiB, and forwards it as data (base64/heredoc) to the remote command rather than interpolating it into shell source. One-shot only; larger input is rejected.
 - `--cd <dir>`: changes to the remote directory before running; a failed `cd` or environment setup returns a remote nonzero status instead of running in the previous directory.
 - `--env KEY=VALUE`: repeatable. `KEY` must be a valid POSIX identifier; the value is safely single-quoted for the remote shell and never evaluated as shell code. Invalid names are rejected.
 
-Interactive mode rejects `--stdin`, `--cd`, and `--env`. Windows one-shot remains rejected. No `--resume` or attach/detach flags exist. PTY output combines stdout and stderr, so you cannot separate them. Deprecated `--idle` is ignored; completion requires an explicit command marker and the remote exit status is returned. Disconnects, terminal errors, timeouts, and unconfirmed completion return errors.
+Interactive mode rejects one-shot flags and JSON. Output combines stdout and stderr. Deprecated `--idle` is ignored. Only an explicit completion marker confirms a remote exit. Check `completion` and `failure_kind` in JSON. Status outside 0–255 is preserved in JSON and maps to local failure 1. Truncation stops reading at 1 MiB and may leave completion unknown. JSON strings are UTF-8, not a lossless binary transport.
+
+On Linux/macOS a `--script` is checked with `sha256sum` or `shasum -a 256` before `sh -c`, with `$0` set to `rdcli-script`. It is not installed. Supply a UTF-8 source of at most 64 KiB. Use short arguments to stay within PTY and OS limits. Use `--script -` for source from stdin or `--stdin` with a local file for separate input.
+
+Windows requires an interactive Windows PowerShell 5.1 terminal. The bootstrap removes PSReadLine only in that terminal, checks a framed request and starts noninteractive Windows PowerShell without profiles. Limit command text to 14,000 UTF-8 bytes and the child command line to 31,000 characters. `--stdin` feeds the child's standard input (for example `[Console]::In.ReadToEnd()`), not pipeline objects. Use `exit N` when status matters. Unhandled PowerShell errors stop the command. Ordering between streams is not guaranteed. The client checks numbered frames and exit status, not prompts. A different interpreter or restricted console may fail or time out.
+
+`--interpreter powershell` creates an exclusive random `.ps1` in the remote account's temp directory, checks the staged bytes and runs the file under the host's execution policy. UTF-8 scripts get a BOM for Windows PowerShell. Use a trusted private temp directory. The wrapper removes its file in `finally`. Abrupt terminal or host loss can leave a file. Inspect before manual cleanup. No policy override, service or scheduled task is installed.
+
+### Live owners
+
+`session open` holds one verified terminal in the foreground. `session use` and `job start` accept command text, not `sh` options. All clients must specify the exact ID and same server. A local AF_UNIX socket is scoped to an owner-only directory (Windows requires AF_UNIX support and a private ACL). Anyone with access to the user's processes is trusted. The handle is a local selector, not a RustDesk service ID. Do not publish handles or output. Idle expiry defaults to 5 minutes (1 second to 1 hour), excluding running work. A crashed owner can leave a stale socket. It cannot reconnect.
+
+Supply policy and audit paths to the owner at open and to the invoking client. The owner checks its original policy and rereads the policy file before use. It logs `session.run` before sending and on completion. Use a separate authorized owner per concurrent task. `job cancel` interrupts the wait and retires that connection. Polling `job status` and `job logs` never runs a command. States are `running`, `succeeded`, `failed` or `unknown`; `cancellation_requested` is not proof of termination.
 
 Examples with exact IDs:
 
@@ -145,7 +156,7 @@ Use `</dev/null` on both sides when the command needs no input; this prevents a 
 - `--parallel N` defaults to `4` and accepts `1..32`.
 - `--command-timeout` defaults to `5m`.
 - Inherited common flags include server/authentication, `--timeout`, `--json`, `--policy`, and `--audit-log`.
-- Everything after `--` is the command. Args are joined with spaces and executed by the peer's POSIX remote shell. Because local quoting is removed before joining, pass the remote command as one single-quoted argument when it needs remote quotes, pipes, or redirections: `-- 'df -h / | tail -n 1'`. Peer IDs are never interpolated into shell code.
+- Everything after `--` is joined with spaces for the peer shell. Preserve quoting by passing one string, for example `-- 'df -h / | tail -n 1'` on POSIX peers. Peer IDs are never interpolated into shell code.
 
 Results are deterministic and sorted by ID. JSON output is one object:
 
@@ -178,7 +189,7 @@ timeout 90s env -i HOME=/var/lib/rdcli-deploy PATH=/usr/local/bin:/usr/bin:/bin 
       --parallel 4 --command-timeout 60s --json -- /usr/bin/uptime
 ```
 
-`exec` requires Linux/macOS peers; Windows peer execution is rejected. With peer 2FA, each connection needs a valid OTP; one shared `--otp` cannot supply different per-peer codes.
+Select compatible interpreters for each run. With peer 2FA, each connection needs a valid OTP; one shared `--otp` cannot supply different per-peer codes.
 
 ## Fleet validation and parallel worker
 
@@ -357,7 +368,7 @@ Before trusting this playbook on a real peer, obtain explicit approval per [docs
 1. Config mode/ownership and protected policy/audit paths; inherited `RDC_*` variables cleared.
 2. Policy denial happens before dial/mutation (for example `read_only` or disallowed peer), and audit records are private JSONL without secrets.
 3. Exact numeric ID is enforced for SSH `ProxyCommand`; dedicated `known_hosts` and `StrictHostKeyChecking yes` reject unknown/changed host keys.
-4. `sh --stdin`, `--cd`, and `--env` behavior, 1 MiB boundary, invalid env rejection, interactive rejection, and Windows one-shot rejection.
+4. `sh --stdin`, `--cd`, and `--env` behavior, 1 MiB boundary, invalid env rejection, interactive rejection, and Windows PowerShell status handling.
 5. Staged upload digest mismatch stops execution; cleanup removes only the exact job directory.
 6. Fleet validation rejects non-numeric/duplicate/oversized lists; per-host logs/rc are preserved; no automatic retry occurs.
 7. 2FA/OTP per-connection behavior and no live interoperability claim until an approved peer actually succeeds.

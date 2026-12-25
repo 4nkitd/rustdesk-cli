@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.5.0
+
+### Copy destinations and integrity
+
+- A single-file upload now treats a new destination without a trailing separator as the exact filename. For a new directory, append `/`. Existing directories take the source basename. Recursive uploads copy contents into the named directory. `--overwrite` remains required.
+- Uploads require directory listings. A peer acknowledgement alone is insufficient: rdcli checks final type, size and absence of `.download` and `.digest` staging. It refuses conflicting entries rather than deleting them. `cp --json` adds `destinations` with paths, types, sizes and verification outcomes.
+- `cp --verify` compares SHA-256 with a fresh remote read for each file. This requires download permission and extra bandwidth. A failure may leave already published files. No shell or automatic retry is involved. Concurrent remote changes cannot be excluded atomically.
+
+### Terminals and automation
+
+- One-shot `sh` and fleet `exec` select Windows PowerShell for Windows peers and POSIX sh for Linux/macOS. Explicit completion, not silence or a prompt, determines status. `sh --json` and additive fleet v1 fields distinguish confirmed remote exits from unknown outcomes and report bounded, merged output.
+- `sh --script FILE` or `--script -` with `--interpreter sh|powershell` accepts UTF-8 scripts up to 64 KiB and literal arguments. Windows PowerShell enforces host policy on a temporary `.ps1`. Abrupt disconnection can interrupt cleanup.
+- `session open` holds one authenticated terminal in a local foreground process. `list`, `use` and `close` never reconnect. `job start/list/status/logs/cancel` track work in that owner. One active command per owner, 16 retained jobs, 1 MiB of merged output per job. Cancellation retires the connection and cannot prove the remote process stopped.
+
+### Verification limits
+
+Tests use synthetic encrypted peers and local interpreters, including native Windows PowerShell in Windows CI. No official RustDesk or live ConPTY interoperability is claimed. Windows clients still refuse local downloads and `tunnel --once`. Sessions require private local socket support. Resume, persistent terminal reattachment and job recovery remain unavailable. See the [usage guide](https://github.com/4nkitd/rustdesk-cli/blob/v0.5.0/README.md) before upgrading.
+
 ## v0.4.0
 
 Adds the fleet execution, hardened one-shot shell, policy, and audit surface documented in [docs/REMOTE_EXECUTION.md](docs/REMOTE_EXECUTION.md). Local `go vet` and the race suite pass on macOS arm64 with Go 1.27.5; CI runs Linux/macOS race suites, Windows CLI/config/entrypoint tests, and native builds/smoke tests for all six artifacts. No live-peer interoperability is claimed.

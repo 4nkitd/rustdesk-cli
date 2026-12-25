@@ -36,7 +36,7 @@ brew install 4nkitd/tap/rustdesk-cli
 
 ### Prebuilt binaries
 
-GitHub releases attach `rdcli-linux-amd64`, `rdcli-linux-arm64`, `rdcli-darwin-amd64`, `rdcli-darwin-arm64`, `rdcli-windows-amd64.exe`, and `rdcli-windows-arm64.exe`, plus `checksums.txt` and `rdcli-licenses.tar.gz`. On Linux/macOS run `chmod +x` before use. Windows builds are smoke-tested natively but keep fail-closed download ownership checks (downloads are unsupported there), and one-shot `sh` / `tunnel --once` remain unsupported on Windows.
+GitHub releases attach `rdcli-linux-amd64`, `rdcli-linux-arm64`, `rdcli-darwin-amd64`, `rdcli-darwin-arm64`, `rdcli-windows-amd64.exe`, and `rdcli-windows-arm64.exe`, plus `checksums.txt` and `rdcli-licenses.tar.gz`. On Linux/macOS run `chmod +x` before use. Windows clients still refuse downloads and `tunnel --once`. The peer OS determines the one-shot shell.
 
 ### OR `go install`
 
@@ -116,18 +116,22 @@ Copy files with an explicit direction: `-d up` uploads, and `-d down` downloads.
 rdcli -c home-pc cp -d up --overwrite ./backup.zip C:/Users/jane/Desktop/
 rdcli -c home-pc cp -d down C:/Users/jane/Desktop/backup.zip ./
 rdcli -c home-pc cp -d up --overwrite -r ./project C:/Users/jane/project
+rdcli -c home-pc cp -d up --overwrite --verify --json ./example.py 'C:\work area\renamed.py'
 ```
 
 - Downloads refuse existing destination files by default. `--overwrite` permits replacement; `--skip` skips existing files. These flags are mutually exclusive.
 - Uploads require `--overwrite`, because the peer protocol cannot guarantee atomic no-clobber or skip.
-- `--include-hidden` includes hidden files and directories. `-r` enables recursive uploads.
+- **Single-file upload:** an existing directory or a trailing separator takes the source basename. Otherwise the destination is the exact filename, even when new. Add a trailing slash to create a new directory. Recursive uploads copy the source contents into the named directory. Windows peers accept either slash style with a drive root. Use exact case. No scp-style guessing: `C:` is not a peer selector.
+- The peer must allow directory listings, including hidden entries. The client checks path components, rejects conflicting types and existing `.download`/`.digest` staging, waits for the job acknowledgement and checks final type, size and staging absence. This is not atomic against other writers. Do not run concurrent transfers to the same paths.
+- `--verify` requires download permission. It reads each file back through file transfer and compares SHA-256 against the streamed bytes, including for downloads. No shell is opened. A denied, incomplete or mismatched read fails. `--verify` cannot combine with `--skip`. Failure can leave already published files or peer staging. Inspect them before retrying. A peer could still lie about its contents.
+- `--include-hidden` includes hidden files and directories. `-r` enables recursive uploads. For downloads use `-r` or a trailing separator to designate a directory even for a one-entry tree.
 - `--resume` is unavailable for both directions and is rejected before dialing. The protocol cannot prove remote-prefix freshness. Checkpoint adoption and persisted transfer recovery are not implemented; retry a fresh transfer.
 
 Fresh downloads create an exclusive `.rdcli-download` staging directory with mode `0700` and a `part.download` file with mode `0600`. The client checks ownership, file type, identity and single-link file status before publication. Pre-existing staging from a stale or concurrent job is never adopted or deleted; legacy `.download` and `.download.rdcli` files are left untouched. An abrupt process kill can leave staging behind. Inspect it manually, confirm no transfer is active, and remove only your abandoned staging before retrying.
 
 Downloads fail closed where ownership checks are unavailable, including Windows clients. These checks do not inspect ACL grants or protect against hostile processes running as the same user or with elevated privileges. Local hashing checks staging integrity; it does not provide a remote checksum guarantee.
 
-Progress and completion messages go to stderr. Progress updates are hidden automatically when stderr is not a terminal and throttled on terminals; `--quiet` suppresses both progress and completion output. `--json` emits one summary object on stdout on success (`direction`, `files`, `bytes`, `duration_ms`, `success: true`, schema `version: 1`). Under `--json`, failures emit the shared structured error object on stdout while retaining stderr and the nonzero exit code.
+Progress and completion go to stderr. `--quiet` suppresses both. `--json` emits one v1 summary with `direction`, `files`, `bytes`, `duration_ms`, `success` and `destinations[]` (`path`, `type`, `bytes`, `verification`). Only `sha256_readback` means byte verification. `type_size`, `listing`, `directory`, `local_staging` and `skipped` do not. Failures use the shared error object and a nonzero exit.
 
 ### `rdcli mkdir` / `rdcli rm` / `rdcli rename`
 
@@ -142,12 +146,15 @@ rdcli -c home-pc rename C:/Users/jane/work/old.txt new.txt --overwrite
 
 ### `rdcli sh [<ref>] [command]`
 
-Open an interactive PTY without a command. One-shot commands require a POSIX shell on a Linux or macOS peer; Windows one-shot execution is rejected.
+Open an interactive PTY without a command. One-shot commands use POSIX `sh` on Linux/macOS peers or Windows PowerShell on Windows peers. All require an authenticated, permitted RustDesk terminal. Use `--` before shell text with flags.
 
 ```sh
 rdcli -c home-pc sh
 rdcli -c linux-box sh "uname -a"
 rdcli -c linux-box sh --command-timeout 30s "exit 7"
+rdcli -c windows-box sh --json -- 'Write-Output "hello"; exit 7'
+rdcli -c windows-box sh --script ./report.ps1 --interpreter powershell -- 'one argument'
+printf 'printf "%%s" "$1"\n' | rdcli -c linux-box sh --script - --interpreter sh -- 'two words'
 printf 'input\n' | rdcli -c 1234567890 sh --stdin "wc -c"
 rdcli -c 1234567890 sh --cd /srv/app --env MODE=readonly --env 'DOT=a b' "./run.sh </dev/null" </dev/null
 ```
@@ -160,20 +167,22 @@ One-shot hardening flags:
 - `--cd <dir>` runs the command in that remote directory; a failed `cd` or environment setup returns a remote nonzero status instead of continuing elsewhere.
 - `--env KEY=VALUE` is repeatable. Names must be valid POSIX identifiers and values are safely single-quoted; invalid names are rejected.
 
-Interactive mode rejects `--stdin`, `--cd`, and `--env`. Do not combine `--password-stdin` with `sh --stdin`; both read local standard input.
+`--script FILE` or `--script -` accepts up to 64 KiB of UTF-8 source. Choose the matching interpreter explicitly. Remaining arguments are literal single-line arguments, not command text. Use stdin for only one of password, source or command input. Interactive mode rejects one-shot options and `--json`. See [interpreter and cleanup limits](docs/REMOTE_EXECUTION.md#hardened-one-shot-sh).
+
+`sh --json` emits one v1 object with `id`, `success`, `output`, `merged`, `duration_ms`, `truncated`, `completion` (`confirmed`, `unknown`, `not_started`), optional `exit_code`, `error` and `failure_kind`. `exec` adds the same fields to each v1 host result. An unknown completion must not be retried automatically. JSON output and scripts stop at 1 MiB of command output. Treat output as untrusted, potentially sensitive data.
 
 There are no attach/detach flags. Persistent reattachment is blocked because upstream can create or remap a terminal instead of attaching only to the requested old session. See [compatibility notes](docs/COMPATIBILITY.md#terminal-reattachment) and the [secure remote-execution playbook](docs/REMOTE_EXECUTION.md#hardened-one-shot-sh).
 
 ### `rdcli exec [flags] -- <command...>`
 
-Fleet one-shot execution across selected peers. Requires Linux/macOS peers with POSIX shell support, like one-shot `sh`; Windows peers are not supported.
+Fleet one-shot execution across selected peers. As with `sh`, the peer selects POSIX `sh` or Windows PowerShell. Select peers that understand the same command language.
 
 ```sh
 rdcli exec --target 1234567890 --command-timeout 30s --json -- uname -a
 rdcli exec --tag prod --online --parallel 4 --command-timeout 5m -- uname -a
 ```
 
-Select peers with repeatable `--target <ref>`, repeatable `--tag <tag>`, and the `--online` filter (filters tag-selected devices to online peers; at least one `--target` or `--tag` is required). `--parallel N` defaults to 4 and accepts 1–32. `--command-timeout` defaults to 5 minutes. Inherited common flags (server/auth/policy/audit/timeout/JSON) are accepted. Use `--` before the remote command; its args are joined with spaces and executed by the peer's POSIX remote shell. For pipelines, quotes, or redirections, pass the remote command as one single-quoted argument so remote quoting survives local parsing. Peer IDs are never interpolated into shell code.
+Select peers with repeatable `--target <ref>`, repeatable `--tag <tag>`, and the `--online` filter (filters tag-selected devices to online peers; at least one `--target` or `--tag` is required). `--parallel N` defaults to 4 and accepts 1–32. `--command-timeout` defaults to 5 minutes. Use `--` before the remote command. Arguments are joined with spaces. For pipelines, quotes, or redirections, pass one quoted argument so remote quoting survives local parsing. Peer IDs are never interpolated into shell code.
 
 Results are deterministic and sorted by ID. `--json` emits one object:
 
@@ -182,6 +191,25 @@ Results are deterministic and sorted by ID. `--json` emits one object:
 ```
 
 Each result has `id`, `success`, `output`, `duration_ms`, and optional `error`; `exit_code` is present only when the remote shell reported a status (transport/connect/timeout failures omit it). Per-host output is capped at 1 MiB; a host exceeding the cap fails with an output-limit error while other hosts continue. Human mode prints a per-host header and that host's output. Aggregate exit status is 0 when all hosts succeed, 1 if any host fails, returns nonzero, or errors, and 2 for usage errors. Per-host remote exit codes (including 1 or 2) remain in the JSON results. A local timeout or disconnect does not guarantee remote process cancellation, and no hosts are retried automatically. See the [secure remote-execution playbook](docs/REMOTE_EXECUTION.md#fleet-exec).
+
+### `rdcli session` and `rdcli job`
+
+Keep `session open` running in a separate local terminal. Use the exact ID, server, same local user and home on every call. Authentication flags belong only on `open`. The owner rejects `--yes`. Its private local socket holds no reconnect credentials on disk. It keeps the original connection alive, never attaches to a previous terminal or redials.
+
+```sh
+rdcli -c "$ID" session open --idle-timeout 5m --json
+# In another terminal, set SESSION from the returned session field.
+rdcli -c "$ID" session list --json
+rdcli -c "$ID" session use "$SESSION" --json -- 'echo ready'
+rdcli -c "$ID" job start "$SESSION" --json -- 'echo example'
+rdcli -c "$ID" job list "$SESSION"
+rdcli -c "$ID" job status "$SESSION" "$JOB" --json
+rdcli -c "$ID" job logs "$SESSION" "$JOB"
+rdcli -c "$ID" job cancel "$SESSION" "$JOB"
+rdcli -c "$ID" session close "$SESSION"
+```
+
+One command runs per owner. Busy requests fail without queuing. Use separate owners for parallel jobs. `use` waits and returns the command status. `job start` confirms submission only. Check `state` and nested `result` for completion. `logs` returns merged output up to 1 MiB. The last 16 jobs stay in memory until idle expiry or close. Cancellation stops waiting and retires the terminal. It does not prove remote termination. If the owner dies or loses the connection, treat any unconfirmed job as unknown. No restoration or automatic retries. See [ownership and audit](docs/REMOTE_EXECUTION.md#live-owners).
 
 ### `rdcli screenshot [<ref>] --output <file>`
 
@@ -314,7 +342,7 @@ Audit logs append JSONL records shaped `{"version":1,"time":"...","action":"..."
 
 Commands with structured output (`devices`, `devices search`, `tag ls`, `ping`, `ls`, `cp`, `mkdir`/`rm`/`rename`, `screenshot`, `clipboard`, `info`/`doctor`, `exec`, `auth status`, `version`, `config check`) emit JSON on stdout with `--json`. `version --json` includes schema version, CLI version, Go version, OS, and architecture. `auth status` uses schema version 2 with credential-presence metadata only. Commands that route failures through the shared error path emit `{"version":1,"success":false,"error":"..."}` on stdout as well as the human message on stderr and a nonzero exit; command-specific failure schemas retain their operation/success/error fields. An offline `ping` is a normal probe result (exit 1) with no error object. `exec --json` emits its results object with `success:false` and aggregate exit 1 when any host fails. If writing JSON itself fails, output can be partial and the write error is reported on stderr.
 
-The flag is inherited by other commands, but that does not mean every command implements JSON output. `sh` emits terminal output and `tunnel --once` pipes bytes. `cp` progress and completion go to stderr; `--json` adds a summary object on stdout.
+One-shot `sh`, `session` and `job` also support `--json`. Interactive `sh` and `tunnel --once` are streams. `cp` progress and completion go to stderr.
 
 Example `devices --json` output:
 
@@ -365,9 +393,9 @@ Confirmed remote shell exit statuses are returned as-is, including 1 or 2. A she
 
 - Full video/audio streaming remains deferred. Screenshot capture and explicit text clipboard commands do not provide continuous screen sharing or clipboard synchronization.
 - Direct hole punching uses TCP. Some peers need relay fallback, which depends on relay availability, authentication, and network access. `--relay` forces a relay attempt, not a successful connection.
-- Terminal sessions require advertised terminal support and permission. One-shot `sh`/`exec` commands support Linux/macOS POSIX shells only. One-shot `sh --stdin` is supported and bounded to 1 MiB; interactive mode rejects `--stdin`, `--cd`, and `--env`. No persistent attach/detach is implemented.
+- Terminal sessions require advertised terminal support and permission. No persistent attach/detach is implemented. Windows peers need an interactive Windows PowerShell terminal, not `cmd.exe`.
 - Local timeouts and disconnects do not guarantee remote process cancellation. `exec` and `sh --command-timeout` bound waiting for completion, not remote execution. See the [secure remote-execution playbook](docs/REMOTE_EXECUTION.md).
-- Windows release binaries are smoke-tested natively; downloads fail closed where ownership checks are unavailable, and one-shot `sh` / `tunnel --once` remain unsupported on Windows.
+- Windows client downloads and `tunnel --once` remain unsupported.
 - **Public server needs a login token** — same as the official client since RustDesk enabled mandatory login.
 - **Not affiliated with RustDesk.** An independent, clean-room-ish port of the wire protocol (see License).
 
@@ -400,11 +428,11 @@ The wire protocol details were ported from the AGPL-licensed RustDesk sources, s
 
 ## Release status
 
-**v0.4.0** is published with Linux, macOS, and Windows amd64/arm64 binaries, a license bundle, and `checksums.txt`: [release assets](https://github.com/4nkitd/rustdesk-cli/releases/tag/v0.4.0). The release adds fleet `exec` with deterministic per-host JSON results, hardened one-shot `sh` (`--stdin`, `--cd`, `--env`), strict JSON policy (`--policy`/`RDC_POLICY`) with discovery/import preflight, fail-closed JSONL audit logging (`--audit-log`/`RDC_AUDIT_LOG`), and the [secure remote-execution playbook](docs/REMOTE_EXECUTION.md), on top of v0.3.0's connection/config/automation hardening.
+This guide describes **v0.5.0**. See the [changelog](CHANGELOG.md#v050) for copy destination changes and automation limits. Check the [latest stable release](https://github.com/4nkitd/rustdesk-cli/releases/latest) and `rdcli version` before using new flags.
 
 Security changes reject invalid signed peer identities even with `--yes`, confine download paths, keep authentication status output to metadata, require private regular config files, validate API HTTPS/redirects, redact debug/peer/audit text, and enforce policy/audit preflight before dialing or mutating. `--yes` can explicitly allow a missing-identity plaintext connection; it cannot bypass a broken signed identity chain or permit sending an OTP over an unencrypted connection.
 
-The GitHub Actions release matrix targets Linux, macOS, and Windows on amd64 and arm64 for `v*` tags. Windows artifacts use the `.exe` suffix; their download ownership checks remain fail-closed and one-shot `sh`/`tunnel --once` remain unsupported.
+The GitHub Actions release matrix targets Linux, macOS, and Windows on amd64 and arm64 for `v*` tags. Windows artifacts use the `.exe` suffix.
 
 ### Verification status
 
