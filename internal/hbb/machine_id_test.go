@@ -1,11 +1,15 @@
 package hbb
 
 import (
+	"bytes"
+	"encoding/base64"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"golang.org/x/crypto/nacl/secretbox"
 )
 
 // machineUUID feeds a secretbox key. Resolving its helper through PATH would
@@ -135,5 +139,42 @@ func TestDecryptH1BlobRejectsEmptyMachineID(t *testing.T) {
 	}
 	if _, err := decryptH1Blob("00", []byte("some-machine-id")); err == nil {
 		t.Fatal("expected error for empty payload")
+	}
+}
+
+func TestDecryptH1BlobFormats(t *testing.T) {
+	id := []byte("some-machine-id")
+	var key [32]byte
+	copy(key[:], id)
+	h1 := bytes.Repeat([]byte{7}, 32)
+	nonce := [24]byte{1, 2, 3}
+	legacy := secretbox.Seal(nil, h1, new([24]byte), &key)
+	current := secretbox.Seal(append([]byte{1}, nonce[:]...), h1, &nonce, &key)
+	// A legacy blob can start with the current format's marker byte.
+	collision := legacy
+	for i := byte(0); collision[0] != 1; i++ {
+		h1 := append([]byte{i}, h1[1:]...)
+		if collision = secretbox.Seal(nil, h1, new([24]byte), &key); i == 255 {
+			t.Skip("no legacy blob with the marker byte")
+		}
+	}
+	for name, tc := range map[string]struct {
+		payload []byte
+		ok      bool
+	}{
+		"current":            {current, true},
+		"before 1.4.7":       {legacy, true},
+		"ambiguous marker":   {collision, true},
+		"tampered current":   {append(bytes.Clone(current[:len(current)-1]), current[len(current)-1]^1), false},
+		"tampered legacy":    {append(bytes.Clone(legacy[:len(legacy)-1]), legacy[len(legacy)-1]^1), false},
+		"shorter than a MAC": {legacy[:10], false},
+	} {
+		got, err := decryptH1Blob("00"+base64.StdEncoding.EncodeToString(tc.payload), id)
+		if (err == nil) != tc.ok || tc.ok && len(got) != 32 {
+			t.Errorf("%s: %d bytes, err %v", name, len(got), err)
+		}
+	}
+	if _, err := decryptH1Blob("00"+base64.StdEncoding.EncodeToString(current), []byte("other-machine")); err == nil {
+		t.Error("blob from another machine was accepted")
 	}
 }

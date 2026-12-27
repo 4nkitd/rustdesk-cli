@@ -847,15 +847,16 @@ func decryptH1Blob(blob string, machineID []byte) ([]byte, error) {
 	}
 	var key [32]byte
 	copy(key[:], machineID)
-	if len(payload) < 1+24+16 {
-		return nil, errors.New("h1 blob too short")
+	if len(payload) >= 1+24+16 && payload[0] == 1 {
+		var nonce [24]byte
+		copy(nonce[:], payload[1:25])
+		if open, ok := secretbox.Open(nil, payload[25:], &nonce, &key); ok {
+			return open, nil
+		}
 	}
-	if payload[0] != 1 {
-		return nil, errors.New("unsupported h1 blob format")
-	}
-	var nonce [24]byte
-	copy(nonce[:], payload[1:25])
-	open, ok := secretbox.Open(nil, payload[25:], &nonce, &key)
+	// RustDesk before 1.4.7 stored no nonce and used zeros. The app keeps such
+	// blobs until it saves the peer again.
+	open, ok := secretbox.Open(nil, payload, new([24]byte), &key)
 	if !ok {
 		return nil, errors.New("h1 blob decryption failed")
 	}
