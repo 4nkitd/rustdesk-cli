@@ -377,7 +377,7 @@ name = "home-pc"
 "1234567890" = ["windows", "prod"]
 ```
 
-`rdcli import-gui` populates peers from your desktop app automatically. The config file is written with `0600` permissions. On load, rdcli requires a regular file at the config path (symlinks are rejected), caps it at 1 MiB, and on Unix rejects group/other permission bits with a `chmod 600` remediation; use `rdcli config check` to inspect it.
+`rdcli import-gui` populates peers from your desktop app automatically. A peer's name is the alias set in the app, or `username-hostname` without one. The config file is written with `0600` permissions. On load, rdcli requires a regular file at the config path (symlinks are rejected), caps it at 1 MiB, and on Unix rejects group/other permission bits with a `chmod 600` remediation; use `rdcli config check` to inspect it.
 
 ## Exit codes
 
