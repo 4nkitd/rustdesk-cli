@@ -643,6 +643,10 @@ func connectTimeout(pr punchResult, timeout time.Duration) time.Duration {
 	return minDuration(12*time.Second, timeout)
 }
 
+// IsDirect reports whether the peer is dialed by IP address, without a
+// rendezvous server and therefore without a signed identity.
+func (o DialOpts) IsDirect() bool { return isDirectIP(o.PeerID) }
+
 func isDirectIP(peer string) bool {
 	if h, p, err := net.SplitHostPort(peer); err == nil {
 		if _, err := strconv.Atoi(p); err != nil {
@@ -658,11 +662,11 @@ func isDirectIP(peer string) bool {
 
 // connectDirect dials a peer by IP/host directly, skipping the rendezvous
 // server. These connections are unencrypted (no SignedId channel), so the
-// caller must pass --yes to accept the insecure connection.
+// caller must set Yes to accept the insecure connection.
 func connectDirect(opts DialOpts, timeout time.Duration) (*Conn, error) {
 	ctx := normalizeContext(opts.Context)
 	if !opts.Yes {
-		return nil, errors.New("insecure direct connection to " + opts.PeerID + " requires --yes")
+		return nil, errors.New("insecure direct connection to " + opts.PeerID + " requires --yes, or allow_insecure = true for this peer in the config")
 	}
 	addr := opts.PeerID
 	if _, _, err := net.SplitHostPort(addr); err != nil {

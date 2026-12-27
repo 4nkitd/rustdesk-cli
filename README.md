@@ -317,7 +317,7 @@ Online check via the rendezvous server (exit 0 = online, 1 = offline).
 | `--server <host:port>` | `RDC_SERVER` | Rendezvous server (default: rs-ny.rustdesk.com:21116) |
 | `--key <key>` | `RDC_KEY` | Licence key for self-hosted servers |
 | `--relay` | | Force relay, skip hole punching |
-| `--yes` | | Allow unsigned, unencrypted connections on a trusted network; not deletion/overwrite consent |
+| `--yes` | | Allow unsigned, unencrypted connections on a trusted network; not deletion/overwrite consent. For one direct-IP peer, see [`allow_insecure`](#insecure-direct-connections) |
 | `--json` | | JSON output for commands that implement it; see below |
 | `--policy <path>` | `RDC_POLICY` | Strict JSON policy (schema v1); violations fail before dialing or mutation |
 | `--audit-log <path>` | `RDC_AUDIT_LOG` | Append JSONL audit log (new files 0600; refuses symlinks, non-regular, or group/other-accessible files) |
@@ -373,11 +373,25 @@ api_password = ""
 password = "00AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
 name = "home-pc"
 
+[peers."192.0.2.10"]
+password = "your-password"
+name = "home-vpn"
+allow_insecure = true     # optional, default false; direct-IP peers only
+
 [tags]
 "1234567890" = ["windows", "prod"]
 ```
 
 `rdcli import-gui` populates peers from your desktop app automatically. The config file is written with `0600` permissions. On load, rdcli requires a regular file at the config path (symlinks are rejected), caps it at 1 MiB, and on Unix rejects group/other permission bits with a `chmod 600` remediation; use `rdcli config check` to inspect it.
+
+### Insecure direct connections
+
+A direct-IP connection skips the rendezvous server, so RustDesk neither encrypts it nor proves the peer's identity. rdcli refuses one unless you pass `--yes` or set `allow_insecure = true` for that peer.
+
+- The setting applies to that exact configured ID, however you select it: by ID, name or tag. `192.0.2.10` does not cover `192.0.2.10:21118` or any other peer.
+- It is ignored for RustDesk IDs. Those connections still require a verified identity or an explicit `--yes`.
+- It is not deletion or overwrite consent. A policy without `"allow_insecure": true` still denies the connection, and `session open` still requires verified transport.
+- **You are responsible for the transport.** Set it only where something else encrypts and authenticates the path, such as a WireGuard or Tailscale tunnel. rdcli does not check this, and it still warns on every connection. Without such a tunnel, anyone on the path can read and alter the session, pose as the peer and use your login to open their own session.
 
 ## Exit codes
 

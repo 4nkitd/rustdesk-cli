@@ -17,6 +17,9 @@ const MaxConfigBytes = 1 << 20
 type Peer struct {
 	Name     string
 	Password string
+	// AllowInsecure accepts unencrypted connections to this peer when its ID is
+	// a direct IP address.
+	AllowInsecure bool
 }
 
 type Config struct {
@@ -142,6 +145,12 @@ func (c *Config) parse(data []byte) error {
 				p.Password = parseString(value)
 			} else if key == "name" {
 				p.Name = parseString(value)
+			} else if key == "allow_insecure" {
+				allow, err := parseBool(value)
+				if err != nil {
+					return fmt.Errorf("peer %q: allow_insecure: %w", id, err)
+				}
+				p.AllowInsecure = allow
 			}
 			c.Peers[id] = p
 		default:
@@ -199,6 +208,9 @@ func (c *Config) Save() error {
 			b.WriteString("name = ")
 			b.WriteString(quote(p.Name))
 			b.WriteByte('\n')
+		}
+		if p.AllowInsecure {
+			b.WriteString("allow_insecure = true\n")
 		}
 	}
 
@@ -379,6 +391,19 @@ func parseString(value string) string {
 	}
 	s, _ := unquote(value)
 	return s
+}
+
+func parseBool(value string) (bool, error) {
+	if idx := strings.Index(value, "#"); idx >= 0 {
+		value = value[:idx]
+	}
+	switch strings.TrimSpace(value) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	}
+	return false, fmt.Errorf("expected true or false")
 }
 
 // parseStringArray scans a single-line array of quoted strings. Splitting on

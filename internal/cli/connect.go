@@ -149,11 +149,33 @@ func runDisconnect(cmd *cobra.Command, args []string) (err error) {
 	return nil
 }
 
-func dialOptsChecked(cmd *cobra.Command, peerID, password string, connType pb.ConnType) (hbb.DialOpts, error) {
-	if isYesFlag(cmd) {
-		if err := enforcePolicyOperation(cmd, "insecure"); err != nil {
-			return hbb.DialOpts{}, err
+// peerAllowsInsecure reports the config consent for one peer. It covers direct
+// IP peers only: honoring it for an ID would let a rendezvous server that omits
+// the peer's identity downgrade the connection.
+func peerAllowsInsecure(cfg *config.Config, peerID string) bool {
+	return cfg.Peers[peerID].AllowInsecure && hbb.DialOpts{PeerID: peerID}.IsDirect()
+}
+
+func insecureConsent(cmd *cobra.Command, peerID string) (bool, error) {
+	if !isYesFlag(cmd) {
+		cfg, err := config.Load()
+		if err != nil {
+			return false, fmt.Errorf("config: %w", err)
 		}
+		if !peerAllowsInsecure(cfg, peerID) {
+			return false, nil
+		}
+	}
+	if err := enforcePolicyOperation(cmd, "insecure"); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func dialOptsChecked(cmd *cobra.Command, peerID, password string, connType pb.ConnType) (hbb.DialOpts, error) {
+	insecure, err := insecureConsent(cmd, peerID)
+	if err != nil {
+		return hbb.DialOpts{}, err
 	}
 	if password == "" {
 		password = getPasswordFlag(cmd)
@@ -166,7 +188,7 @@ func dialOptsChecked(cmd *cobra.Command, peerID, password string, connType pb.Co
 		Key:        getKeyFlag(cmd),
 		Token:      getTokenFlag(cmd),
 		ForceRelay: isRelayFlag(cmd),
-		Yes:        isYesFlag(cmd),
+		Yes:        insecure,
 		ConnType:   connType,
 		Timeout:    getTimeoutFlag(cmd),
 		Context:    cmd.Context(),

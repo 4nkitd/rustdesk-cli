@@ -124,6 +124,9 @@ func openSession(cmd *cobra.Command, _ []string) (err error) {
 	if err != nil {
 		return err
 	}
+	if opts.Yes {
+		return usageErrorf("sessions require verified transport; allow_insecure does not apply to them")
+	}
 	if server != opts.Server {
 		return errors.New("server changed during session setup")
 	}

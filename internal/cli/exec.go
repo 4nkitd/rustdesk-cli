@@ -32,8 +32,9 @@ const (
 var errExecConnectTimeout = errors.New("exec connect timeout")
 
 type execPeer struct {
-	ID       string
-	Password string
+	ID            string
+	Password      string
+	AllowInsecure bool
 }
 
 type execHostResult struct {
@@ -432,7 +433,13 @@ func selectExecPeersWith(cmd *cobra.Command, targets, tags []string, onlineOnly 
 		if err := checkExecPolicyTarget(cmd, cfg, id); err != nil {
 			return nil, err
 		}
-		peers = append(peers, execPeer{ID: id, Password: passwords[id]})
+		insecure := peerAllowsInsecure(cfg, id)
+		if insecure {
+			if err := enforcePolicyOperation(cmd, "insecure"); err != nil {
+				return nil, &execPolicyTargetError{peerID: id, err: err}
+			}
+		}
+		peers = append(peers, execPeer{ID: id, Password: passwords[id], AllowInsecure: insecure})
 	}
 	return peers, nil
 }
@@ -499,7 +506,7 @@ func runExecHost(parent context.Context, base execDialBase, host execPeer, passw
 		Key:        base.Key,
 		Token:      base.Token,
 		ForceRelay: base.ForceRelay,
-		Yes:        base.Yes,
+		Yes:        base.Yes || host.AllowInsecure,
 		ConnType:   pb.ConnType_TERMINAL,
 		Timeout:    base.Timeout,
 		Context:    hostCtx,
