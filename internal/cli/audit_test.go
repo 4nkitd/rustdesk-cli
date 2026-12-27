@@ -381,7 +381,7 @@ func TestAuditCommandSuccessEvents(t *testing.T) {
 
 	guiDir := filepath.Join(home, ".config", "rustdesk")
 	if runtime.GOOS == "windows" {
-		guiDir = filepath.Join(home, "AppData", "Roaming", "RustDesk")
+		guiDir = filepath.Join(home, "AppData", "Roaming", "RustDesk", "config")
 	}
 	if err := os.MkdirAll(guiDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -1045,7 +1045,7 @@ func TestAuditRedactsResolvedSecrets(t *testing.T) {
 		home := isolateCLITest(t)
 		guiDir := filepath.Join(home, ".config", "rustdesk")
 		if runtime.GOOS == "windows" {
-			guiDir = filepath.Join(home, "AppData", "Roaming", "RustDesk")
+			guiDir = filepath.Join(home, "AppData", "Roaming", "RustDesk", "config")
 		}
 		if err := os.MkdirAll(guiDir, 0o700); err != nil {
 			t.Fatal(err)

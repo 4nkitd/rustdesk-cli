@@ -268,6 +268,7 @@ func newTunnelSpecTestRoot(t *testing.T) *cobra.Command {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("RDC_CONFIG", filepath.Join(home, "rdcli.toml"))
 	t.Setenv("RDC_PASSWORD", "")

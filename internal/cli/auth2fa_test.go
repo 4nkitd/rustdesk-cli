@@ -65,6 +65,7 @@ func TestAuth2FATokenServerScope(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			t.Setenv("USERPROFILE", home)
+			t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 			t.Setenv("RDC_CONFIG", filepath.Join(home, "config.toml"))
 			t.Setenv("RDC_SERVER", tc.server)
 			t.Setenv("RDC_TOKEN", tc.envToken)
@@ -74,7 +75,7 @@ func TestAuth2FATokenServerScope(t *testing.T) {
 			}
 			guiDir := filepath.Join(home, ".config", "rustdesk")
 			if runtime.GOOS == "windows" {
-				guiDir = filepath.Join(home, "AppData", "Roaming", "RustDesk")
+				guiDir = filepath.Join(home, "AppData", "Roaming", "RustDesk", "config")
 			}
 			if err := os.MkdirAll(guiDir, 0o700); err != nil {
 				t.Fatal(err)
