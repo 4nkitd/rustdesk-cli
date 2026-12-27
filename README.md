@@ -173,6 +173,13 @@ One-shot hardening flags:
 
 There are no attach/detach flags. Persistent reattachment is blocked because upstream can create or remap a terminal instead of attaching only to the requested old session. See [compatibility notes](docs/COMPATIBILITY.md#terminal-reattachment) and the [secure remote-execution playbook](docs/REMOTE_EXECUTION.md#hardened-one-shot-sh).
 
+**Leaving an interactive session.** Type `exit`, or press `Ctrl+Q` to disconnect from your side. `Ctrl+Q` is handled locally, so it works even if the remote shell or the network does not respond. rdcli asks the peer to close the terminal, restores your terminal and exits 0. All other keys, including `Ctrl+C`, go to the peer.
+
+- `--disconnect-key ctrl-<letter>` picks another key, for example if you need `Ctrl+Q` in a remote editor or to resume output after `Ctrl+S`. `--disconnect-key none` sends every key to the peer. Piped input is never searched for the key.
+- Disconnecting closes the remote terminal and the programs in it. Use a remote multiplexer such as tmux to keep them running.
+- Clear a half-typed command first, for example with `Ctrl+C`. RustDesk up to 1.5.5 sends a final newline when a terminal closes, which [can run it](https://github.com/rustdesk/rustdesk/pull/17884).
+- On Windows peers with RustDesk installed as a service, `exit` ends the shell but RustDesk up to 1.5.5 never reports it ([rustdesk/rustdesk#17870](https://github.com/rustdesk/rustdesk/issues/17870)). The session looks frozen; press `Ctrl+Q`.
+
 ### `rdcli exec [flags] -- <command...>`
 
 Fleet one-shot execution across selected peers. As with `sh`, the peer selects POSIX `sh` or Windows PowerShell. Select peers that understand the same command language.

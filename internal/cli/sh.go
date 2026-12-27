@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"time"
 
@@ -25,7 +26,7 @@ func newShCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sh [<ref>] [command]",
 		Short: "remote shell session or command execution",
-		Long:  "Open an interactive terminal, or run one command with POSIX sh (Linux/macOS) or Windows PowerShell. Use --script FILE --interpreter sh|powershell -- [args...] for a script. PTY output is merged; --json requires a command or script.",
+		Long:  "Open an interactive terminal (Ctrl+Q disconnects; see --disconnect-key), or run one command with POSIX sh (Linux/macOS) or Windows PowerShell. Use --script FILE --interpreter sh|powershell -- [args...] for a script. PTY output is merged; --json requires a command or script.",
 		RunE:  runSh,
 	}
 	cmd.Flags().Duration("idle", 300*time.Millisecond, "ignored; completion requires a command status")
@@ -36,6 +37,7 @@ func newShCmd() *cobra.Command {
 	cmd.Flags().StringArray("env", nil, "set a remote environment variable KEY=VALUE for a one-shot command (repeatable)")
 	cmd.Flags().String("script", "", "UTF-8 local script file or - for stdin (64 KiB maximum)")
 	cmd.Flags().String("interpreter", "", "required with --script: sh or powershell")
+	cmd.Flags().String("disconnect-key", defaultDisconnectKey, "key that closes an interactive session locally: ctrl-<letter>, or none to send every key to the peer")
 	return cmd
 }
 
@@ -93,11 +95,19 @@ func runSh(cmd *cobra.Command, args []string) (err error) {
 		timeout     time.Duration
 		commandOpts shCommandOptions
 	)
+	keyName, _ := cmd.Flags().GetString("disconnect-key")
+	disconnectKey, err := parseDisconnectKey(keyName)
+	if err != nil {
+		return err
+	}
 	if interactive {
 		if oneShotFlags || isJSONFlag(cmd) || cmd.Flags().Changed("interpreter") {
 			return usageErrorf("--json, --stdin, --cd, --interpreter and --env require a remote command or script")
 		}
 	} else {
+		if cmd.Flags().Changed("disconnect-key") {
+			return usageErrorf("--disconnect-key applies only to an interactive session")
+		}
 		command = strings.Join(remArgs, " ")
 		timeout, _ = cmd.Flags().GetDuration("command-timeout")
 		if timeout <= 0 {
@@ -137,7 +147,12 @@ func runSh(cmd *cobra.Command, args []string) (err error) {
 	}
 	dialing = true
 	if interactive {
-		return runShInteractiveContext(ctx, opts)
+		err := runShInteractiveContext(ctx, opts, disconnectKey)
+		if err == errShDisconnect {
+			fmt.Fprintf(cmd.ErrOrStderr(), "\ndisconnected from %s\n", hbb.PrintableText(peerID))
+			return nil
+		}
+		return err
 	}
 	out := cmd.OutOrStdout()
 	if isJSONFlag(cmd) || commandOpts.Interpreter != "" {
@@ -184,7 +199,7 @@ func readShStdin(r io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-func runShInteractiveContext(ctx context.Context, opts hbb.DialOpts) error {
+func runShInteractiveContext(ctx context.Context, opts hbb.DialOpts, disconnectKey *regexp.Regexp) error {
 	stdoutFd := int(os.Stdout.Fd())
 	cols, rows, err := term.GetSize(stdoutFd)
 	if err != nil || cols <= 0 || rows <= 0 {
@@ -201,8 +216,15 @@ func runShInteractiveContext(ctx context.Context, opts hbb.DialOpts) error {
 	defer stop()
 	stdinFd := int(os.Stdin.Fd())
 	oldState, err := term.MakeRaw(stdinFd)
-	if err == nil {
-		defer term.Restore(stdinFd, oldState)
+	raw := err == nil
+	var screen altScreenTracker
+	if raw {
+		defer func() {
+			if term.IsTerminal(stdoutFd) {
+				_, _ = io.WriteString(os.Stdout, screen.reset())
+			}
+			term.Restore(stdinFd, oldState)
+		}()
 	}
 
 	sigCh := make(chan os.Signal, 1)
@@ -227,17 +249,29 @@ func runShInteractiveContext(ctx context.Context, opts hbb.DialOpts) error {
 	inputErr := make(chan error, 1)
 	inputCtx, cancelInput := context.WithCancel(ctx)
 	defer cancelInput()
-	go func() {
-		if err := copyShInput(inputCtx, os.Stdin, ts); err != nil && err != io.EOF {
-			inputErr <- err
-			ts.Close()
+	stopInput := func(err error) {
+		if err == nil || err == io.EOF {
+			return
 		}
-	}()
+		select {
+		case inputErr <- err:
+		default:
+		}
+		ts.Close()
+	}
+	var input io.Writer = ts
+	if raw && disconnectKey != nil {
+		queue := newShInputQueue(disconnectKey)
+		input = queue
+		go func() { stopInput(queue.forward(inputCtx, ts)) }()
+	}
+	go func() { stopInput(copyShInput(inputCtx, os.Stdin, input)) }()
 
 	buf := make([]byte, 4096)
 	for {
 		n, err := ts.Read(buf)
 		if n > 0 {
+			screen.observe(buf[:n])
 			if _, werr := os.Stdout.Write(buf[:n]); werr != nil {
 				return werr
 			}

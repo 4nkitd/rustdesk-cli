@@ -218,7 +218,7 @@ func TestDocumentedPolicyDefaults(t *testing.T) {
 		"screenshot": {"display": "0", "output": "", "overwrite": "false"},
 		"rename":     {"overwrite": "false"},
 		"rm":         {"confirm-delete": "false", "force": "false", "dir": "false"},
-		"sh":         {"command-timeout": "5m0s", "timeout": "10s"},
+		"sh":         {"command-timeout": "5m0s", "timeout": "10s", "disconnect-key": "ctrl-q"},
 	} {
 		t.Run(path, func(t *testing.T) {
 			cmd := parseDocumentedCommand(t, []string{"--yes", path}, path)
@@ -244,7 +244,7 @@ func TestDocumentedCommandHelp(t *testing.T) {
 		"rm":            {"--confirm-delete", "--force", "--dir"},
 		"info":          {"--json", "--otp", "RDC_OTP"},
 		"doctor":        {"--json", "--otp", "RDC_OTP"},
-		"sh":            {"--command-timeout"},
+		"sh":            {"--command-timeout", "--disconnect-key", "Ctrl+Q"},
 	} {
 		t.Run(path, func(t *testing.T) {
 			cmd := parseDocumentedCommand(t, strings.Fields(path), path)
