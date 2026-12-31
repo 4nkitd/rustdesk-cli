@@ -28,7 +28,7 @@ func TestPowerShellFrames(t *testing.T) {
 	}{{"exit:1:0!", 0}, {"exit:1:7!", 7}, {"exit:2:0!", -1}, {"exit:1:!", -1}, {"", -1}, {"ready!", -1}} {
 		var sent, out bytes.Buffer
 		wire := "profile warning\r\nPS> echo tag:ready!\r\n\x1b[32mtag:ready!\x1b[0m\r\nnoise\r\ntag:0:" + base64.StdEncoding.EncodeToString([]byte("こんにちは")) + "!\r\ntag:" + tc.tail + "\n"
-		err := readPowerShell(consoleFixture{strings.NewReader(wire), &sent}, &out, "tag:", "once")
+		err := readPowerShell(consoleFixture{strings.NewReader(wire), &sent}, &out, "tag:", "", "once")
 		var status *CommandExitError
 		if sent.String() != "once" || out.String() != "こんにちは" || (err == nil) != (tc.code == 0) || tc.code > 0 && (!errors.As(err, &status) || status.Code != tc.code) {
 			t.Fatalf("%s: %v, %q, %q", tc.tail, err, sent.String(), out.String())
@@ -73,7 +73,7 @@ func TestNativeWindowsPowerShell(t *testing.T) {
 				t.Fatalf("runner %v: %s", err, wire)
 			}
 			var out bytes.Buffer
-			err = readPowerShell(consoleFixture{bytes.NewReader(wire), io.Discard}, &out, "tag:", payload)
+			err = readPowerShell(consoleFixture{bytes.NewReader(wire), io.Discard}, &out, "tag:", "", payload)
 			var status *CommandExitError
 			code := 0
 			if errors.As(err, &status) {
@@ -177,5 +177,16 @@ func TestLocalAutomationRejections(t *testing.T) {
 		if err == nil || json.Unmarshal(out.Bytes(), &result) != nil || result.Success || result.Error == "" || result.FailureKind != tc.kind || result.ExitCode != nil {
 			t.Fatalf("%v %q", err, out.String())
 		}
+	}
+}
+
+// Captured from Windows 11: ConPTY moved the cursor to the next row instead of sending a newline.
+func TestPowerShellCursorMoveAsNewline(t *testing.T) {
+	var sent, out bytes.Buffer
+	wire := "PS> 'tag:'+'boot!')\x1b[4;1H\x1b[?25h\x1b[mtag:boot!\r\nPS> \x1b[6;1Htag:ready!\r\n" +
+		"tag:0:" + base64.StdEncoding.EncodeToString([]byte("a")) + "!\x1b[8;1Htag:1:" + base64.StdEncoding.EncodeToString([]byte("b")) + "!\r\ntag:exit:2:0!\r\n"
+	err := readPowerShell(consoleFixture{strings.NewReader(wire), &sent}, &out, "tag:", "runner", "payload")
+	if err != nil || sent.String() != "runnerpayload" || out.String() != "ab" {
+		t.Fatalf("%v, %q, %q", err, sent.String(), out.String())
 	}
 }
