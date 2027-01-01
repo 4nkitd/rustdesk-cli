@@ -93,6 +93,8 @@ func psRequest(cmd string, opts shCommandOptions, tag string) (string, string, e
 	return runner, payload.String(), nil
 }
 
+var cursorMove = regexp.MustCompile(`\x1b\[[0-9;]*H`)
+
 var consoleEscape = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
 
 func executePowerShell(ts io.ReadWriter, out io.Writer, command string, opts shCommandOptions) error {
@@ -105,16 +107,17 @@ func executePowerShell(ts io.ReadWriter, out io.Writer, command string, opts shC
 	if err != nil {
 		return err
 	}
-	bootstrap := "if (Get-Module PSReadLine) { Remove-Module PSReadLine }\r" + runner + "\r"
+	// PSReadLine discards input already queued when it is removed: wait before sending the runner.
+	bootstrap := "if (Get-Module PSReadLine) { Remove-Module PSReadLine }; [Console]::WriteLine(); [Console]::WriteLine('" + tag + "'+'boot!')\r"
 	if n, err := io.WriteString(ts, bootstrap); err != nil {
 		return err
 	} else if n != len(bootstrap) {
 		return io.ErrShortWrite
 	}
-	return readPowerShell(ts, out, tag, payload)
+	return readPowerShell(ts, out, tag, runner+"\r", payload)
 }
 
-func readPowerShell(ts io.ReadWriter, out io.Writer, tag, payload string) error {
+func readPowerShell(ts io.ReadWriter, out io.Writer, tag, runner, payload string) error {
 	reader := bufio.NewReaderSize(ts, 8192)
 	ready := false
 	seq := 0
@@ -126,49 +129,60 @@ func readPowerShell(ts io.ReadWriter, out io.Writer, tag, payload string) error 
 		if err != nil {
 			return fmt.Errorf("PowerShell ended before completion was confirmed: %w", err)
 		}
-		text := strings.TrimSpace(consoleEscape.ReplaceAllString(string(line), ""))
-		if !strings.HasPrefix(text, tag) || !strings.HasSuffix(text, "!") {
-			continue
-		}
-		frame := text[len(tag) : len(text)-1]
-		if !ready {
-			if frame != "ready" {
+		// ConPTY may move the cursor to a new row instead of sending a newline.
+		for _, segment := range cursorMove.Split(string(line), -1) {
+			text := strings.TrimSpace(consoleEscape.ReplaceAllString(segment, ""))
+			if !strings.HasPrefix(text, tag) || !strings.HasSuffix(text, "!") {
 				continue
 			}
-			ready = true
-			if n, err := io.WriteString(ts, payload); err != nil {
+			frame := text[len(tag) : len(text)-1]
+			if !ready {
+				if frame == "boot" {
+					if n, err := io.WriteString(ts, runner); err != nil {
+						return err
+					} else if n != len(runner) {
+						return io.ErrShortWrite
+					}
+					continue
+				}
+				if frame != "ready" {
+					continue
+				}
+				ready = true
+				if n, err := io.WriteString(ts, payload); err != nil {
+					return err
+				} else if n != len(payload) {
+					return io.ErrShortWrite
+				}
+				continue
+			}
+			if frame == "error" {
+				return errors.New("PowerShell setup, execution or cleanup failed; command outcome unknown")
+			}
+			if status, ok := strings.CutPrefix(frame, "exit:"+strconv.Itoa(seq)+":"); ok {
+				code, err := strconv.ParseInt(status, 10, 32)
+				if err != nil || strconv.FormatInt(code, 10) != status {
+					return errors.New("invalid PowerShell exit status")
+				}
+				if code != 0 {
+					return &CommandExitError{Code: int(code)}
+				}
+				return nil
+			}
+			b, ok := strings.CutPrefix(frame, strconv.Itoa(seq)+":")
+			if !ok {
+				return errors.New("missing or unexpected PowerShell output frame")
+			}
+			data, err := base64.StdEncoding.Strict().DecodeString(b)
+			if err != nil || len(data) == 0 || len(data) > 30 {
+				return errors.New("invalid PowerShell output frame")
+			}
+			if n, err := out.Write(data); err != nil {
 				return err
-			} else if n != len(payload) {
+			} else if n != len(data) {
 				return io.ErrShortWrite
 			}
-			continue
+			seq++
 		}
-		if frame == "error" {
-			return errors.New("PowerShell setup, execution or cleanup failed; command outcome unknown")
-		}
-		if status, ok := strings.CutPrefix(frame, "exit:"+strconv.Itoa(seq)+":"); ok {
-			code, err := strconv.ParseInt(status, 10, 32)
-			if err != nil || strconv.FormatInt(code, 10) != status {
-				return errors.New("invalid PowerShell exit status")
-			}
-			if code != 0 {
-				return &CommandExitError{Code: int(code)}
-			}
-			return nil
-		}
-		b, ok := strings.CutPrefix(frame, strconv.Itoa(seq)+":")
-		if !ok {
-			return errors.New("missing or unexpected PowerShell output frame")
-		}
-		data, err := base64.StdEncoding.Strict().DecodeString(b)
-		if err != nil || len(data) == 0 || len(data) > 30 {
-			return errors.New("invalid PowerShell output frame")
-		}
-		if n, err := out.Write(data); err != nil {
-			return err
-		} else if n != len(data) {
-			return io.ErrShortWrite
-		}
-		seq++
 	}
 }
