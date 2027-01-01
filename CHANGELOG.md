@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.0
 
 ### Diagnostics
 
@@ -17,6 +17,10 @@
 ### Shell
 
 - Interactive `sh` to Windows peers reporting RustDesk 1.5.5 or older falls back to a local close when the peer never reports the shell exit (`exit`/`exit <n>`/`logout` followed by 4s of peer silence, apart from that command's echo and newline). This works around rustdesk/rustdesk#17870, fixed upstream after 1.5.5 in rustdesk/rustdesk#17884. Prompts, other output, or non-Enter typing disarm it; Enter restarts the wait; win32-input-mode, CSI u and modifyOtherKeys input are decoded. `--exit-detect off` disables it, independently of `--disconnect-key none`; piped stdin and fixed peers never arm it. Covered by unit tests; not yet run against a live Windows service peer. `Ctrl+Q` remains the immediate manual disconnect.
+
+### Verification limits
+
+All v0.7.0 protocol behavior is verified against RustDesk 1.5.5 protocol-source research, unit/mock peers, and encrypted/loopback CLI and integration fixtures; no live RustDesk 1.5.1+ trusted-device or 1.5.5 multiplex-peer run is claimed. KX v1, OSLogin/Auto Login, and master-only `skip_unreadable`/hidden-transfer behavior remain unimplemented (see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)). Trusted-device tokens are encrypted with the local machine UUID (not portable between machines), config updates are serialized in-process only, and local `auth forget` does not revoke the host-side grant. See [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ## v0.6.0
 
