@@ -943,6 +943,7 @@ func randomPeerID() string {
 type LoginSpec struct {
 	Host       string // tunnel remote host
 	Port       int32  // tunnel remote port
+	Multiplex  bool
 	Dir        string // file transfer remote dir
 	Option     *pb.OptionMessage
 	ShowHidden bool
@@ -1004,7 +1005,7 @@ func (c *Conn) Login(kind LoginKind, spec LoginSpec) (*pb.PeerInfo, error) {
 				}
 			case LoginTunnel:
 				lr.Union = &pb.LoginRequest_PortForward{
-					PortForward: &pb.PortForward{Host: spec.Host, Port: spec.Port},
+					PortForward: &pb.PortForward{Host: spec.Host, Port: spec.Port, Multiplex: spec.Multiplex},
 				}
 			case LoginTerminal:
 				lr.Union = &pb.LoginRequest_Terminal{Terminal: &pb.Terminal{}}
@@ -1022,7 +1023,7 @@ func (c *Conn) Login(kind LoginKind, spec LoginSpec) (*pb.PeerInfo, error) {
 			}
 			c.noteTrustedDeviceResponse(lr)
 			if errMsg := lr.GetError(); errMsg != "" {
-				if err := c.HandleLoginError(errMsg); err != nil {
+				if err := c.handleLoginError(errMsg, kind == LoginTunnel); err != nil {
 					return nil, err
 				}
 				continue
@@ -1049,8 +1050,7 @@ func (c *Conn) Login(kind LoginKind, spec LoginSpec) (*pb.PeerInfo, error) {
 				return nil, contextError(ctx, err)
 			}
 		case *pb.Message_Misc:
-			misc := u.Misc
-			if cr := misc.GetCloseReason(); cr != "" {
+			if _, ok := u.Misc.GetUnion().(*pb.Misc_CloseReason); ok {
 				return nil, errors.New("hbb: peer closed connection during login")
 			}
 		}
@@ -1061,6 +1061,10 @@ func (c *Conn) Login(kind LoginKind, spec LoginSpec) (*pb.PeerInfo, error) {
 // HandleLoginError handles a LoginResponse error after a login request was sent.
 // A nil result means one OTP response was sent, not that login succeeded.
 func (c *Conn) HandleLoginError(message string) error {
+	return c.handleLoginError(message, c.opts.ConnType == pb.ConnType_PORT_FORWARD)
+}
+
+func (c *Conn) handleLoginError(message string, tunnel bool) error {
 	c.capturePeerSecrets()
 	otp := c.opts.OTP
 	c.opts.OTP = ""
@@ -1068,6 +1072,7 @@ func (c *Conn) HandleLoginError(message string) error {
 	if handled, err := c.trustedDeviceHandleLoginError(message, otp); handled {
 		return err
 	}
+	trimmed := strings.TrimSpace(message)
 	switch message {
 	case "Wrong Password":
 		return errors.New("hbb: Wrong Password")
@@ -1075,9 +1080,18 @@ func (c *Conn) HandleLoginError(message string) error {
 		return errors.New("hbb: Empty Password")
 	case "No Password Access":
 		return errors.New("hbb: No Password Access")
-	default:
-		return errors.New("hbb: peer rejected login")
+	case "No permission of IP tunneling":
+		return errors.New("hbb: No permission of IP tunneling")
 	}
+	if tunnel {
+		if text := c.muxPeerText(trimmed); text != "" {
+			return errors.New("hbb: " + text)
+		}
+	}
+	if trimmed == "No permission of IP tunneling" {
+		return errors.New("hbb: No permission of IP tunneling")
+	}
+	return errors.New("hbb: peer rejected login")
 }
 
 func (c *Conn) PeerInfo() *pb.PeerInfo {

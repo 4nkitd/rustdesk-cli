@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/nacl/secretbox"
@@ -26,25 +27,48 @@ const maxFramePayloadLength = 64 << 20
 // or raw (unframed). It mirrors hbb_common tcp::FramedStream.
 // Writes may run concurrently with each other and with a single reader.
 // Callers must serialize reads and keep SetKey/SetRaw exclusive of all I/O
-// and mode inspection. Underlying must not be used for concurrent direct I/O.
+// and mode inspection. SetMaxPacketLength is atomic and may be called
+// concurrently, but changing it while a frame is being read or written only
+// affects subsequent checks; callers normally set it once before starting I/O.
+// Underlying must not be used for concurrent direct I/O.
 type SecureConn struct {
-	conn      net.Conn
-	mode      streamMode
-	encryptor *Encryptor
-	readBuf   []byte
-	decBuf    []byte
-	readErr   error
-	writeMu   sync.Mutex
-	writeErr  error
-	writeHdr  [4]byte
-	writeVec  [2][]byte
+	conn         net.Conn
+	mode         streamMode
+	encryptor    *Encryptor
+	readBuf      []byte
+	decBuf       []byte
+	readErr      error
+	writeMu      sync.Mutex
+	writeErr     error
+	writeHdr     [4]byte
+	writeVec     [2][]byte
+	maxPacketLen atomic.Int64
 }
 
 func NewSecureConn(conn net.Conn) *SecureConn {
-	return &SecureConn{
+	s := &SecureConn{
 		conn: conn,
 		mode: modeFramed,
 	}
+	s.maxPacketLen.Store(maxFramePayloadLength)
+	return s
+}
+
+// SetMaxPacketLength overrides the per-connection frame payload cap. It is
+// safe to call concurrently, and a non-positive value restores the default.
+func (s *SecureConn) SetMaxPacketLength(maxLen int) {
+	if maxLen <= 0 {
+		maxLen = maxFramePayloadLength
+	}
+	s.maxPacketLen.Store(int64(maxLen))
+}
+
+func (s *SecureConn) maxPacketLength() int {
+	maxLen := int(s.maxPacketLen.Load())
+	if maxLen <= 0 {
+		return maxFramePayloadLength
+	}
+	return maxLen
 }
 
 // SetKey switches from plaintext framing to encrypted framing. The given key
@@ -129,7 +153,7 @@ func (s *SecureConn) Write(p []byte) (int, error) {
 	if s.mode == modeRaw {
 		return writeFull(s.conn, p)
 	}
-	maxLen := maxFramePayloadLength
+	maxLen := s.maxPacketLength()
 	if s.mode == modeEncrypted {
 		maxLen -= secretbox.Overhead
 	}
@@ -207,7 +231,8 @@ const (
 )
 
 func (s *SecureConn) readFrame() ([]byte, error) {
-	codec := BytesCodec{maxPacketLength: maxFramePayloadLength}
+	maxPayload := s.maxPacketLength()
+	codec := BytesCodec{maxPacketLength: maxPayload}
 	for {
 		frame, ok, err := codec.decodeFrame(&s.readBuf)
 		if err != nil {
@@ -220,6 +245,9 @@ func (s *SecureConn) readFrame() ([]byte, error) {
 			err := s.readErr
 			s.readErr = nil
 			return nil, err
+		}
+		if _, payloadLen, hint := decodeFrameHeader(s.readBuf); hint && payloadLen > maxPayload {
+			return nil, fmt.Errorf("hbb: frame payload length %d exceeds maximum %d", payloadLen, maxPayload)
 		}
 		s.ensureReadSpace()
 		var n int

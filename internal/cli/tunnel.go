@@ -270,6 +270,7 @@ func runTunnelListener(ctx context.Context, opts hbb.DialOpts, spec forwardSpec)
 
 func runTunnelListeners(ctx context.Context, opts hbb.DialOpts, bindIP string, maxConnections int, specs []forwardSpec) error {
 	services := make([]tunnelListener, 0, len(specs))
+	mappings := make([]*tunnelMapping, 0, len(specs))
 	for _, spec := range specs {
 		addr := net.JoinHostPort(bindIP, strconv.Itoa(spec.localPort))
 		ln, err := net.Listen("tcp", addr)
@@ -277,12 +278,17 @@ func runTunnelListeners(ctx context.Context, opts hbb.DialOpts, bindIP string, m
 			for _, service := range services {
 				service.listener.Close()
 			}
+			closeTunnelMappings(mappings)
 			return fmt.Errorf("bind %s: %w", addr, err)
 		}
+		mappingOpts := opts
+		mappingOpts.Context = ctx
+		mapping := &tunnelMapping{opts: mappingOpts, spec: spec}
+		mappings = append(mappings, mapping)
 		services = append(services, tunnelListener{
 			listener: ln,
 			handle: func(ctx context.Context, conn net.Conn) error {
-				return handleTunnelConn(ctx, opts, spec, conn)
+				return mapping.handle(ctx, conn)
 			},
 		})
 	}
@@ -290,11 +296,206 @@ func runTunnelListeners(ctx context.Context, opts hbb.DialOpts, bindIP string, m
 		for _, service := range services {
 			service.listener.Close()
 		}
+		closeTunnelMappings(mappings)
 	}()
 	for i, service := range services {
 		fmt.Fprint(os.Stderr, forwardBanner(service.listener.Addr(), specs[i]))
 	}
 	return serveTunnelListeners(ctx, services, maxConnections, os.Stderr)
+}
+
+type tunnelProbe struct {
+	done chan struct{}
+	err  error
+}
+
+type tunnelMapping struct {
+	opts hbb.DialOpts
+	spec forwardSpec
+
+	mu      sync.Mutex
+	probe   *tunnelProbe
+	mux     *hbb.MuxTunnel
+	muxes   map[*hbb.MuxTunnel]struct{}
+	legacy  bool
+	watchWG sync.WaitGroup
+}
+
+func (m *tunnelMapping) trackMuxLocked(mux *hbb.MuxTunnel) {
+	if m.muxes == nil {
+		m.muxes = make(map[*hbb.MuxTunnel]struct{})
+	}
+	m.muxes[mux] = struct{}{}
+}
+
+func (m *tunnelMapping) handle(ctx context.Context, conn net.Conn) error {
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		m.mu.Lock()
+		if probe := m.probe; probe != nil {
+			m.mu.Unlock()
+			select {
+			case <-probe.done:
+				if probe.err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					return probe.err
+				}
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if m.mux != nil {
+			mux := m.mux
+			select {
+			case <-mux.Done():
+				if m.mux == mux {
+					m.mux = nil
+				}
+				m.mu.Unlock()
+				continue
+			default:
+			}
+			m.mu.Unlock()
+			return pipeMuxTunnel(ctx, mux, m.spec, conn)
+		}
+		if m.legacy {
+			opts := m.opts
+			m.mu.Unlock()
+			opts.Context = ctx
+			return handleTunnelConn(ctx, opts, m.spec, conn)
+		}
+		probe := &tunnelProbe{done: make(chan struct{})}
+		m.probe = probe
+		m.mu.Unlock()
+
+		opts := m.opts
+		opts.Context = ctx
+		result, err := hbb.DialTunnel(opts, m.spec.host, m.spec.port, true)
+
+		m.mu.Lock()
+		if m.probe == probe {
+			m.probe = nil
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			probe.err = err
+			close(probe.done)
+			m.mu.Unlock()
+			return err
+		}
+		if ctx.Err() != nil {
+			probe.err = ctx.Err()
+			close(probe.done)
+			m.mu.Unlock()
+			if result.Mux != nil {
+				_ = result.Mux.Close()
+				_ = result.Mux.Wait()
+			}
+			if result.Legacy != nil {
+				_ = result.Legacy.Close()
+			}
+			return ctx.Err()
+		}
+		if result.Mux != nil {
+			mux := result.Mux
+			m.mux = mux
+			m.trackMuxLocked(mux)
+			close(probe.done)
+			m.mu.Unlock()
+			m.watchMux(ctx, mux)
+			return pipeMuxTunnel(ctx, mux, m.spec, conn)
+		}
+		if result.Legacy == nil {
+			err := fmt.Errorf("tunnel: dial returned neither mux nor legacy tunnel")
+			probe.err = err
+			close(probe.done)
+			m.mu.Unlock()
+			return err
+		}
+		m.legacy = true
+		legacy := result.Legacy
+		close(probe.done)
+		m.mu.Unlock()
+		return pipeLegacyTunnel(ctx, legacy, conn)
+	}
+}
+
+func (m *tunnelMapping) watchMux(ctx context.Context, mux *hbb.MuxTunnel) {
+	m.watchWG.Add(1)
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = mux.Close()
+	})
+	go func() {
+		defer m.watchWG.Done()
+		defer stopCancel()
+		<-mux.Done()
+		_ = mux.Wait()
+		m.mu.Lock()
+		if m.mux == mux {
+			m.mux = nil
+		}
+		delete(m.muxes, mux)
+		m.mu.Unlock()
+	}()
+}
+
+func closeTunnelMappings(mappings []*tunnelMapping) {
+	var muxes []*hbb.MuxTunnel
+	seen := make(map[*hbb.MuxTunnel]struct{})
+	addMux := func(mux *hbb.MuxTunnel) {
+		if mux == nil {
+			return
+		}
+		if _, ok := seen[mux]; ok {
+			return
+		}
+		seen[mux] = struct{}{}
+		muxes = append(muxes, mux)
+	}
+	for _, mapping := range mappings {
+		mapping.mu.Lock()
+		addMux(mapping.mux)
+		mapping.mux = nil
+		for mux := range mapping.muxes {
+			addMux(mux)
+		}
+		mapping.mu.Unlock()
+	}
+	for _, mux := range muxes {
+		_ = mux.Close()
+	}
+	for _, mux := range muxes {
+		_ = mux.Wait()
+	}
+	for _, mapping := range mappings {
+		mapping.watchWG.Wait()
+	}
+}
+
+func pipeMuxTunnel(ctx context.Context, mux *hbb.MuxTunnel, spec forwardSpec, conn net.Conn) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	channel, err := mux.Open(ctx, spec.host, spec.port)
+	if err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() {
+		conn.Close()
+	})
+	defer stop()
+	err = channel.PipeContext(ctx, conn)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 type tunnelListener struct {
@@ -381,13 +582,16 @@ func handleTunnelConn(ctx context.Context, opts hbb.DialOpts, spec forwardSpec, 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	opts.Context = ctx
 	type dialResult struct {
 		tunnel *hbb.Tunnel
 		err    error
 	}
+	dialOpts := opts
+	dialOpts.Context = ctx
 	result := make(chan dialResult, 1)
 	go func() {
-		t, err := newTunnelConn(opts, spec)
+		t, err := newTunnelConn(dialOpts, spec)
 		result <- dialResult{tunnel: t, err: err}
 	}()
 
@@ -410,8 +614,11 @@ func handleTunnelConn(ctx context.Context, opts hbb.DialOpts, spec forwardSpec, 
 		}()
 		return ctx.Err()
 	}
-	defer t.Close()
+	return pipeLegacyTunnel(ctx, t, conn)
+}
 
+func pipeLegacyTunnel(ctx context.Context, t *hbb.Tunnel, conn net.Conn) error {
+	defer t.Close()
 	stop := context.AfterFunc(ctx, func() {
 		t.Close()
 		conn.Close()

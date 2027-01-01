@@ -249,6 +249,21 @@ func newPeerFixtureVersion(t *testing.T, version string, connType pb.ConnType, l
 
 func platformFixture(t *testing.T, platform, version string, connType pb.ConnType, loginError string, handler func(*hbb.SecureConn) error) peerFixture {
 	t.Helper()
+	return platformFixtureWith(t, platform, version, connType, loginError, &pb.Features{Terminal: true}, func(sc *hbb.SecureConn, _ *pb.LoginRequest) error {
+		if handler == nil {
+			return nil
+		}
+		return handler(sc)
+	})
+}
+
+func newTunnelFixture(t *testing.T, features *pb.Features, handler func(*hbb.SecureConn, *pb.LoginRequest) error) peerFixture {
+	t.Helper()
+	return platformFixtureWith(t, "Linux", "1.5.5", pb.ConnType_PORT_FORWARD, "", features, handler)
+}
+
+func platformFixtureWith(t *testing.T, platform, version string, connType pb.ConnType, loginError string, features *pb.Features, handler func(*hbb.SecureConn, *pb.LoginRequest) error) peerFixture {
+	t.Helper()
 	serverPublic, serverPrivate, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -318,6 +333,11 @@ func platformFixture(t *testing.T, platform, version string, connType pb.ConnTyp
 			if login.GetFileTransfer() == nil || login.GetFileTransfer().GetDir() == "" {
 				return errors.New("expected file-transfer login with remote directory")
 			}
+		} else if connType == pb.ConnType_PORT_FORWARD {
+			pf := login.GetPortForward()
+			if pf == nil || pf.GetHost() == "" || pf.GetPort() <= 0 {
+				return errors.New("expected tunnel port-forward login")
+			}
 		} else {
 			if login.GetUnion() != nil {
 				return errors.New("expected default login")
@@ -331,7 +351,7 @@ func platformFixture(t *testing.T, platform, version string, connType pb.ConnTyp
 		}
 		response := &pb.LoginResponse{Union: &pb.LoginResponse_PeerInfo{PeerInfo: &pb.PeerInfo{
 			Version: version, Platform: platform, Hostname: "integration-fixture",
-			Features: &pb.Features{Terminal: true}, Displays: []*pb.DisplayInfo{{Width: 3, Height: 2}},
+			Features: features, Displays: []*pb.DisplayInfo{{Width: 3, Height: 2}},
 		}}}
 		if loginError != "" {
 			response.Union = &pb.LoginResponse_Error{Error: loginError}
@@ -339,10 +359,10 @@ func platformFixture(t *testing.T, platform, version string, connType pb.ConnTyp
 		if err := writeProto(sc, &pb.Message{Union: &pb.Message_LoginResponse{LoginResponse: response}}); err != nil {
 			return err
 		}
-		if loginError != "" {
+		if loginError != "" || handler == nil {
 			return nil
 		}
-		return handler(sc)
+		return handler(sc, login)
 	})
 	rendezvous := serveOnce(t, func(sc *hbb.SecureConn) error {
 		keyPair, err := hbb.GenerateKeyPair()

@@ -179,7 +179,7 @@ rdcli -c 1234567890 tunnel --once --to localhost:22
 rdcli -c 1234567890 tunnel --once -L 0:localhost:22
 ```
 
-Listener mode binds `127.0.0.1` by default (`--bind` warns if non-loopback); `-L` is repeatable; `--max-connections` defaults to 128. `--once` requires exactly one of `--to <host:port>` or `-L`, rejects `--bind`, and pipes stdin/stdout (usable in SSH `ProxyCommand`; never put secrets there). Windows clients do not support `tunnel --once`.
+Listener mode binds `127.0.0.1` by default (`--bind` warns if non-loopback); `-L` is repeatable; `--max-connections` defaults to 128. Peers advertising port-forward multiplexing share one authenticated mux connection per `-L` mapping across accepts (up to 256 channels per mapping, whole-channel close, no half-close, bounded queues, ~10s client keepalives with an 18s read timeout); older peers fall back to raw tunnels on the same connection for the first accept and legacy logins thereafter. Each mapping is bound to its one `rhost:rport` target. `--once` requires exactly one of `--to <host:port>` or `-L`, rejects `--bind`, and pipes stdin/stdout (usable in SSH `ProxyCommand`; never put secrets there). Windows clients do not support `tunnel --once`.
 
 ### Persistent owner: session and job
 

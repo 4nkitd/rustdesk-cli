@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-
-	pb "github.com/4nkitd/rustdesk-cli/internal/hbb/proto"
 )
 
 // Tunnel runs a single port-forward session: it logs in to the peer as a
@@ -16,17 +14,11 @@ type Tunnel struct {
 }
 
 func NewTunnel(opts DialOpts, host string, port int32) (*Tunnel, error) {
-	opts.ConnType = pb.ConnType_PORT_FORWARD
-	c, err := Connect(opts)
+	result, err := DialTunnel(opts, host, port, false)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := c.Login(LoginTunnel, LoginSpec{Host: host, Port: port}); err != nil {
-		c.Close()
-		return nil, err
-	}
-	c.SetRaw()
-	return &Tunnel{conn: c}, nil
+	return result.Legacy, nil
 }
 
 // Pipe owns both streams. Closing local must interrupt pending reads and writes.

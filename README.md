@@ -52,7 +52,7 @@ Refs match an exact configured ID, a case-insensitive name substring, or a tag; 
 | `sh` | interactive shell or one-shot command (POSIX sh / Windows PowerShell); `Ctrl+Q` disconnects locally |
 | `exec` | fleet one-shot command across `--target` / `--tag` peers with per-host JSON results |
 | `session`, `job` | long-lived local owner process holding one terminal connection and tracked jobs |
-| `tunnel` | TCP port forwarding (`-L`), or `--once` stdin/stdout pipe for SSH `ProxyCommand` |
+| `tunnel` | Multiplexed TCP port forwarding (`-L`; automatic raw fallback for older peers), or `--once` stdin/stdout pipe for SSH `ProxyCommand` |
 | `status`, `info`, `doctor`, `bench`, `ping` | health snapshot, live probes, latency benchmark, rendezvous online check |
 | `devices`, `tag` | address book and local tags |
 | `screenshot`, `clipboard` | explicit one-shot screen capture and text clipboard get/set |
