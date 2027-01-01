@@ -133,7 +133,7 @@ rdcli -c 1234567890 sh --stdin 'wc -c' < local.txt
 rdcli -c 1234567890 sh --cd /srv/app --env MODE=readonly -- './run.sh </dev/null' </dev/null
 ```
 
-Windows peer (Windows PowerShell; needs an interactive Windows PowerShell terminal, not `cmd.exe`):
+Windows peer (Windows PowerShell 5.1 or PowerShell 7; needs an interactive PowerShell terminal, not `cmd.exe`):
 
 ```sh
 rdcli -c 1234567890 sh --json -- 'Write-Output "hello"; exit 7'

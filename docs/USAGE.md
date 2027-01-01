@@ -100,7 +100,7 @@ rdcli -c home-pc rename C:/Users/jane/work/old.txt new.txt --overwrite
 
 ### `rdcli sh [<ref>] [command]`
 
-Open an interactive PTY without a command. One-shot commands use POSIX `sh` on Linux/macOS peers or Windows PowerShell on Windows peers. All require an authenticated, permitted RustDesk terminal. Use `--` before shell text with flags.
+Open an interactive PTY without a command. One-shot commands use POSIX `sh` on Linux/macOS peers or PowerShell on Windows peers (Windows PowerShell 5.1 or PowerShell 7, whichever RustDesk starts). All require an authenticated, permitted RustDesk terminal. Use `--` before shell text with flags.
 
 ```sh
 rdcli -c home-pc sh
@@ -137,7 +137,7 @@ There are no attach/detach flags. Persistent reattachment is blocked because ups
 
 ### `rdcli exec [flags] -- <command...>`
 
-Fleet one-shot execution across selected peers. As with `sh`, the peer selects POSIX `sh` or Windows PowerShell. Select peers that understand the same command language.
+Fleet one-shot execution across selected peers. As with `sh`, the peer selects POSIX `sh` or PowerShell. Select peers that understand the same command language.
 
 ```sh
 rdcli exec --target 1234567890 --command-timeout 30s --json -- uname -a
@@ -444,7 +444,7 @@ Confirmed remote shell exit statuses are returned as-is, including 1 or 2. A she
 
 - Full video/audio streaming remains deferred. Screenshot capture and explicit text clipboard commands do not provide continuous screen sharing or clipboard synchronization.
 - Direct hole punching uses TCP. Some peers need relay fallback, which depends on relay availability, authentication, and network access. `--relay` forces a relay attempt, not a successful connection. WebSocket rendezvous servers (`ws://`/`wss://`) are direct-only: no relay, no NAT probing, and targets must be reachable at the direct address returned by the server.
-- Terminal sessions require advertised terminal support and permission. No persistent attach/detach is implemented. Windows peers need an interactive Windows PowerShell terminal, not `cmd.exe`.
+- Terminal sessions require advertised terminal support and permission. No persistent attach/detach is implemented. Windows peers need an interactive PowerShell terminal, not `cmd.exe`.
 - Local timeouts and disconnects do not guarantee remote process cancellation. `exec` and `sh --command-timeout` bound waiting for completion, not remote execution. See the [secure remote-execution playbook](REMOTE_EXECUTION.md).
 - Windows client downloads and `tunnel --once` remain unsupported.
 - **Public server needs a login token** — same as the official client since RustDesk enabled mandatory login.

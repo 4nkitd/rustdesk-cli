@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -27,20 +28,20 @@ $raw=[Convert]::FromBase64String($data.ToString());
 if([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($raw)).Replace('-','') -ne $digest){throw 'checksum'};
 $j=ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($raw));
 $p=[Diagnostics.Process]::new();$s=$p.StartInfo;
-$s.FileName=[IO.Path]::Combine($PSHOME,'powershell.exe');
+$s.FileName=[Diagnostics.Process]::GetCurrentProcess().MainModule.FileName;
 $s.UseShellExecute=$false;$s.RedirectStandardOutput=$true;$s.RedirectStandardError=$true;$s.RedirectStandardInput=$true;
 $wd=Get-Item -LiteralPath . -Force;if($j.Options.HasDir){$wd=Get-Item -LiteralPath $j.Options.Dir -Force -ErrorAction Stop};
 if($wd -isnot [IO.DirectoryInfo]){throw 'directory'};$s.WorkingDirectory=$wd.FullName;
-foreach($pair in $j.Options.Env){$s.EnvironmentVariables[$pair.Key]=$pair.Value};
+foreach($pair in $j.Options.Env){$s.EnvironmentVariables[$pair.Key]=$pair.Value.Substring(1)};
 $body=$j.Command;
 if($j.Options.Interpreter -eq 'powershell'){
 $path=[IO.Path]::Combine([IO.Path]::GetTempPath(),[guid]::NewGuid().ToString('N')+'.ps1');
 $fs=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None);$file=$path;
 try{$bytes=[Text.Encoding]::UTF8.GetBytes(([char]0xfeff).ToString()+$body.TrimStart([char]0xfeff));$fs.Write($bytes,0,$bytes.Length)}finally{$fs.Dispose()};
 if([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -cne [Convert]::ToBase64String($bytes)){throw 'script'};
-$body='&';foreach($a in (@($file)+@($j.Options.Args))){if($null -ne $a){$body+=' ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('''+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($a))+''')))'}};
+$body='&';foreach($a in (@('='+$file)+@($j.Options.Args))){if($null -ne $a){$body+=' ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('''+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($a.Substring(1)))+''')))'}};
 };
-$source='$ErrorActionPreference=''Stop'';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);'+[Environment]::NewLine+$body+[Environment]::NewLine+'if (!$?) {if ($LASTEXITCODE) {exit $LASTEXITCODE};exit 1}';
+$source='$ErrorActionPreference=''Stop'';if($PSStyle){$PSStyle.OutputRendering=''PlainText''};[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);'+[Environment]::NewLine+$body+[Environment]::NewLine+'if (!$?) {if ($LASTEXITCODE) {exit $LASTEXITCODE};exit 1}';
 $s.Arguments='-NoLogo -NoProfile -NonInteractive -Command "'+($source -replace '(\\*)"','$1$1\"')+'"';
 if($s.Arguments.Length -gt 31000){throw 'command length'};
 $inputBytes=[Convert]::FromBase64String([string]$j.Options.Stdin);
@@ -75,6 +76,16 @@ func psRequest(cmd string, opts shCommandOptions, tag string) (string, string, e
 			return "", "", usageErrorf("cannot override execution policy")
 		}
 	}
+	// PowerShell 7 turns JSON strings that look like a date and time into dates.
+	// The prefix, which the runner strips, keeps them text.
+	opts.Env = slices.Clone(opts.Env)
+	for i := range opts.Env {
+		opts.Env[i].Value = "=" + opts.Env[i].Value
+	}
+	opts.Args = slices.Clone(opts.Args)
+	for i := range opts.Args {
+		opts.Args[i] = "=" + opts.Args[i]
+	}
 	data, err := json.Marshal(struct {
 		Command string
 		Options shCommandOptions
@@ -83,14 +94,28 @@ func psRequest(cmd string, opts shCommandOptions, tag string) (string, string, e
 		return "", "", err
 	}
 	encoded := base64.StdEncoding.EncodeToString(data)
-	var payload strings.Builder
-	for i := 0; i < len(encoded); i += 512 {
-		payload.WriteString(encoded[i:min(i+512, len(encoded))])
-		payload.WriteByte('\r')
-	}
 	prefix := fmt.Sprintf("$tag='%s';$length=%d;$digest='%X';", tag, len(encoded), sha256.Sum256(data))
 	runner := strings.Replace(strings.ReplaceAll(psRunner, "\n", " "), "& {", "& { "+prefix, 1)
-	return runner, payload.String(), nil
+	return runner, consoleLines(encoded), nil
+}
+
+// consoleLines splits text for [Console]::ReadLine. A Windows 10 console cuts a
+// line at the size of the reader's buffer: 256 characters including the line
+// break in Windows PowerShell.
+func consoleLines(text string) string {
+	const width = 240
+	var lines strings.Builder
+	for i := 0; i < len(text); i += width {
+		lines.WriteString(text[i:min(i+width, len(text))])
+		lines.WriteByte('\r')
+	}
+	return lines.String()
+}
+
+// psLoader sends the runner in several lines. It is too long for the prompt of
+// PowerShell 7, whose buffer has 1024 characters.
+func psLoader(runner string) string {
+	return fmt.Sprintf("$r='';while($r.Length -lt %d -and $null -ne ($l=[Console]::ReadLine())){$r+=$l};& ([scriptblock]::Create($r))\r", len(runner)) + consoleLines(runner)
 }
 
 var cursorMove = regexp.MustCompile(`\x1b\[[0-9;]*H`)
@@ -114,7 +139,7 @@ func executePowerShell(ts io.ReadWriter, out io.Writer, command string, opts shC
 	} else if n != len(bootstrap) {
 		return io.ErrShortWrite
 	}
-	return readPowerShell(ts, out, tag, runner+"\r", payload)
+	return readPowerShell(ts, out, tag, psLoader(runner), payload)
 }
 
 func readPowerShell(ts io.ReadWriter, out io.Writer, tag, runner, payload string) error {
