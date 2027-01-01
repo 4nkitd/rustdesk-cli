@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -842,6 +843,9 @@ func TestTrustedDeviceAuthTrustFailures(t *testing.T) {
 		}
 	})
 	t.Run("save failure fixed error", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows does not enforce directory write permissions")
+		}
 		if os.Geteuid() == 0 {
 			t.Skip("root bypasses directory permissions")
 		}
@@ -940,7 +944,7 @@ func TestTrustedDeviceStatusHintsReadOnlyAndEnroll(t *testing.T) {
 		if strings.Contains(out, hex.EncodeToString(token)) {
 			t.Fatal("status enrollment output leaked token")
 		}
-		if info, err := os.Stat(configPath); err != nil || info.Mode().Perm() != 0o600 {
+		if info, err := os.Stat(configPath); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 			t.Fatalf("config file after enrollment: %v %v", info, err)
 		}
 	})
@@ -1133,6 +1137,9 @@ func TestTrustedDeviceStatusRefreshesAfterCallbacks(t *testing.T) {
 	})
 
 	t.Run("clear failure keeps saved flag and reports clear error", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows does not enforce directory write permissions")
+		}
 		if os.Geteuid() == 0 {
 			t.Skip("root bypasses directory permissions")
 		}
@@ -1427,6 +1434,9 @@ func TestTrustedDeviceAuthForgetPolicyAndSaveFailure(t *testing.T) {
 		}
 	})
 	t.Run("save failure reports sanitized error", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows does not enforce directory write permissions")
+		}
 		if os.Geteuid() == 0 {
 			t.Skip("root bypasses directory permissions")
 		}
