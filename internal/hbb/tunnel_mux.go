@@ -586,9 +586,11 @@ func (m *MuxTunnel) Open(ctx context.Context, host string, port int32) (*MuxChan
 }
 
 func (ch *MuxChannel) abortOpen(err error) {
+	ch.frameMu.Lock()
 	ch.mu.Lock()
 	ch.terminateLocked(termTunnelClosed, err, true)
 	ch.mu.Unlock()
+	ch.frameMu.Unlock()
 	ch.tunnel.removeChannel(ch)
 }
 
@@ -630,16 +632,15 @@ func (m *MuxTunnel) writeLoop() {
 		}
 		var err error
 		if ch := item.channel; ch != nil && (item.kind == muxFrameData || item.kind == muxFrameOpen) {
-			// Hold outMu across the drop check and the write so channel
-			// cancellation cannot linearize between them and emit a frame
-			// after cancellation.
-			ch.outMu.Lock()
+			// frameMu only covers the final drop check and write, never a
+			// blocking queue send, so producers cannot deadlock the writer.
+			ch.frameMu.Lock()
 			if ch.shouldDropQueued() {
-				ch.outMu.Unlock()
+				ch.frameMu.Unlock()
 				continue
 			}
 			err = m.sendMessage(item.msg)
-			ch.outMu.Unlock()
+			ch.frameMu.Unlock()
 		} else {
 			err = m.sendMessage(item.msg)
 		}
@@ -838,7 +839,8 @@ type MuxChannel struct {
 	credit *SendCredit
 
 	mu            sync.Mutex
-	outMu         sync.Mutex
+	outMu         sync.Mutex // serializes producer enqueues and Close ordering; never taken by writeLoop
+	frameMu       sync.Mutex // linearizes writeLoop drop-check+send with cancellation/drop marking
 	recv          *RecvWindow
 	inbound       []muxChunk
 	inboundHead   int
@@ -881,11 +883,13 @@ func (ch *MuxChannel) markPipeCancel(err error) {
 	if err == nil {
 		return
 	}
+	ch.frameMu.Lock()
 	ch.mu.Lock()
 	if ch.pipeCancelErr == nil {
 		ch.pipeCancelErr = err
 	}
 	ch.mu.Unlock()
+	ch.frameMu.Unlock()
 }
 
 func (ch *MuxChannel) signalLocked() {
@@ -942,26 +946,33 @@ func (ch *MuxChannel) handleOpened(op *pb.PortForwardOpened) {
 	}
 	message := ch.tunnel.conn.muxPeerText(op.GetMessage())
 	refusal := &MuxOpenError{Message: message}
+	ch.frameMu.Lock()
 	ch.mu.Lock()
 	if ch.terminated {
 		ch.mu.Unlock()
+		ch.frameMu.Unlock()
 		return
 	}
 	ch.terminateLocked(termRefused, refusal, true)
 	ch.mu.Unlock()
+	ch.frameMu.Unlock()
 	ch.tunnel.removeChannel(ch)
 }
 
 func (ch *MuxChannel) terminateTunnel(err error) {
+	ch.frameMu.Lock()
 	ch.mu.Lock()
 	ch.terminateLocked(termTunnelClosed, err, true)
 	ch.mu.Unlock()
+	ch.frameMu.Unlock()
 }
 
 func (ch *MuxChannel) handlePeerClose() {
+	ch.frameMu.Lock()
 	ch.mu.Lock()
 	changed := ch.terminateLocked(termPeerClose, nil, true)
 	ch.mu.Unlock()
+	ch.frameMu.Unlock()
 	if changed {
 		ch.tunnel.removeChannel(ch)
 	}
@@ -980,7 +991,14 @@ func (ch *MuxChannel) terminateLocalDrop(cause error) bool {
 }
 
 func (ch *MuxChannel) terminateLocalMode(cause error, notifyPeer, dropQueued bool) bool {
-	ch.outMu.Lock()
+	if !dropQueued {
+		// Keep Close behind Data already accepted by a concurrent producer.
+		// Dropping paths skip outMu so cancellation cannot wait on a producer
+		// blocked in enqueueData.
+		ch.outMu.Lock()
+		defer ch.outMu.Unlock()
+	}
+	ch.frameMu.Lock()
 	ch.mu.Lock()
 	if ch.pipeCancelErr != nil {
 		cause = ch.pipeCancelErr
@@ -992,13 +1010,13 @@ func (ch *MuxChannel) terminateLocalMode(cause error, notifyPeer, dropQueued boo
 	}
 	if !ch.terminateLocked(kind, cause, dropQueued) {
 		ch.mu.Unlock()
-		ch.outMu.Unlock()
+		ch.frameMu.Unlock()
 		return false
 	}
 	sendClose := notifyPeer && !ch.closeSent
 	ch.closeSent = true
 	ch.mu.Unlock()
-	ch.outMu.Unlock()
+	ch.frameMu.Unlock()
 	if sendClose {
 		_ = ch.tunnel.enqueueData(muxOutbound{
 			kind:    muxFrameClose,
@@ -1013,9 +1031,11 @@ func (ch *MuxChannel) terminateLocalMode(cause error, notifyPeer, dropQueued boo
 }
 
 func (ch *MuxChannel) violate() {
+	ch.frameMu.Lock()
 	ch.mu.Lock()
 	if ch.terminated {
 		ch.mu.Unlock()
+		ch.frameMu.Unlock()
 		return
 	}
 	verr := &MuxWindowViolationError{ChannelID: ch.id}
@@ -1025,6 +1045,7 @@ func (ch *MuxChannel) violate() {
 		ch.closeSent = true
 	}
 	ch.mu.Unlock()
+	ch.frameMu.Unlock()
 	if !changed {
 		return
 	}
@@ -1196,30 +1217,62 @@ func (ch *MuxChannel) WaitOpened(ctx context.Context) error {
 	}
 }
 
+func (ch *MuxChannel) sendDataErrorLocked() error {
+	err := ch.pipelineErrorLocked()
+	if !ch.terminated && ch.pipeCancelErr != nil {
+		err = ch.pipeCancelErr
+	}
+	if errors.Is(err, errMuxChannelComplete) {
+		return errMuxChannelClosed
+	}
+	return err
+}
+
+func (ch *MuxChannel) enqueueData(item muxOutbound) error {
+	select {
+	case <-ch.tunnel.done:
+		return ch.tunnel.closedError()
+	default:
+	}
+	select {
+	case ch.tunnel.dataQ <- item:
+		return nil
+	case <-ch.tunnel.done:
+		return ch.tunnel.closedError()
+	case <-ch.done:
+		ch.mu.Lock()
+		err := ch.sendDataErrorLocked()
+		ch.mu.Unlock()
+		return err
+	}
+}
+
 func (ch *MuxChannel) sendData(p []byte) error {
 	payload := append([]byte(nil), p...)
 	ch.outMu.Lock()
 	defer ch.outMu.Unlock()
 	ch.mu.Lock()
 	if ch.terminated || ch.dropQueued || ch.pipeCancelErr != nil {
-		err := ch.pipelineErrorLocked()
-		if !ch.terminated && ch.pipeCancelErr != nil {
-			err = ch.pipeCancelErr
-		}
+		err := ch.sendDataErrorLocked()
 		ch.mu.Unlock()
-		if errors.Is(err, errMuxChannelComplete) {
-			return errMuxChannelClosed
-		}
 		return err
 	}
 	ch.mu.Unlock()
-	return ch.tunnel.enqueueData(muxOutbound{
+	if err := ch.enqueueData(muxOutbound{
 		kind:    muxFrameData,
 		channel: ch,
 		msg: muxMessage(&pb.PortForwardChannel{Union: &pb.PortForwardChannel_Data{
 			Data: &pb.PortForwardData{ChannelId: ch.id, Data: payload},
 		}}),
-	})
+	}); err != nil {
+		return err
+	}
+	ch.mu.Lock()
+	defer ch.mu.Unlock()
+	if ch.terminated || ch.dropQueued || ch.pipeCancelErr != nil {
+		return ch.sendDataErrorLocked()
+	}
+	return nil
 }
 
 func (ch *MuxChannel) Write(p []byte) (int, error) {
@@ -1325,6 +1378,12 @@ func (ch *MuxChannel) PipeContext(ctx context.Context, local io.ReadWriteCloser)
 	closeLocal := func() {
 		localOnce.Do(func() { _ = local.Close() })
 	}
+	if err := ctx.Err(); err != nil {
+		closeLocal()
+		ch.markPipeCancel(err)
+		ch.terminateLocalDrop(err)
+		return err
+	}
 	stopWatch := make(chan struct{})
 	watchDone := make(chan struct{})
 	go func() {
@@ -1340,9 +1399,10 @@ func (ch *MuxChannel) PipeContext(ctx context.Context, local io.ReadWriteCloser)
 				}
 			case <-ctxDone:
 				ctxDone = nil
-				ch.markPipeCancel(ctx.Err())
+				err := ctx.Err()
 				closeLocal()
-				ch.terminateLocalDrop(ctx.Err())
+				ch.markPipeCancel(err)
+				ch.terminateLocalDrop(err)
 			case <-stopWatch:
 				return
 			}
@@ -1360,6 +1420,9 @@ func (ch *MuxChannel) PipeContext(ctx context.Context, local io.ReadWriteCloser)
 	close(stopWatch)
 	<-watchDone
 	if err := ctx.Err(); err != nil {
+		closeLocal()
+		ch.markPipeCancel(err)
+		ch.terminateLocalDrop(err)
 		return err
 	}
 	if first != nil {

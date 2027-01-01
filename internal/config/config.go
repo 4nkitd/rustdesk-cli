@@ -52,7 +52,8 @@ func Path() string {
 // configMu serializes in-process config file reads and writes. Load takes the
 // read lock so concurrent readers never observe a partial atomic replacement,
 // while Save and Update take the write lock so updates cannot be lost or race
-// with an open read on Windows. It does not provide a cross-process lock.
+// with an open read on Windows. It does not provide a cross-process lock and
+// is non-reentrant: Update callbacks must not call Load, Save, or Update.
 var configMu sync.RWMutex
 
 func Load() (*Config, error) {
@@ -409,7 +410,8 @@ func (c *Config) TrustedDevice(id string) (token, scope string, ok bool) {
 // replaces the config file atomically. It serializes concurrent Update callers
 // and excludes concurrent Load in this process only; there is no cross-process
 // lock, so separate processes can still lose updates. Save rewrites the
-// normalized file and drops comments and unknown keys.
+// normalized file and drops comments and unknown keys. configMu is
+// non-reentrant: fn must not call Load, Save, or Update.
 func Update(fn func(*Config) error) error {
 	configMu.Lock()
 	defer configMu.Unlock()

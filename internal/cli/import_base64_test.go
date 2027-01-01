@@ -274,6 +274,15 @@ func TestImportGUIMigrationPreservesTrustedDeviceCredential(t *testing.T) {
 			wantToken: "new-encrypted-token",
 			wantScope: "v2|server:21116|new-scope",
 		},
+		{
+			name: "replaces stray decoded scope with complete stale credential",
+			decoded: &config.Peer{
+				Name:               "stray-scope",
+				TrustedDeviceScope: "v2|server:21116|stray-scope",
+			},
+			wantToken: "stale-encrypted-token",
+			wantScope: "v2|server:21116|stale-scope",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("RDC_CONFIG", filepath.Join(t.TempDir(), "config.toml"))

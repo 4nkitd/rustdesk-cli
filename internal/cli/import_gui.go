@@ -229,7 +229,7 @@ func migrateEncodedPeerID(cfg *config.Config, stale, id string) {
 		if p.Password == "" {
 			p.Password = old.Password
 		}
-		if p.TrustedDeviceToken == "" && p.TrustedDeviceScope == "" {
+		if p.TrustedDeviceToken == "" {
 			p.TrustedDeviceToken = old.TrustedDeviceToken
 			p.TrustedDeviceScope = old.TrustedDeviceScope
 		}
