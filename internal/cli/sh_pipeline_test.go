@@ -21,6 +21,14 @@ import (
 
 const shPipelineInput = "sleep 1; echo expected; exit\n"
 
+// Piped input is data: the disconnect key's byte must reach the peer.
+func shPipelineInputFor(outcome string) string {
+	if outcome == "open stdin" {
+		return shPipelineInput + "\x11\n"
+	}
+	return shPipelineInput
+}
+
 func shPipelineSend(sc *hbb.SecureConn, message proto.Message) error {
 	data, err := proto.Marshal(message)
 	if err != nil {
@@ -154,7 +162,7 @@ func shPipelineMock(t *testing.T, outcome string, cancel context.CancelFunc) (hb
 			if err := shPipelineRecv(sc, message); err != nil {
 				return err
 			}
-			if data := message.GetTerminalAction().GetData(); data.GetTerminalId() != id || string(data.GetData()) != shPipelineInput {
+			if data := message.GetTerminalAction().GetData(); data.GetTerminalId() != id || string(data.GetData()) != shPipelineInputFor(outcome) {
 				return fmt.Errorf("unexpected pipeline input: %v", data)
 			}
 			next := &pb.Message{}
@@ -165,7 +173,7 @@ func shPipelineMock(t *testing.T, outcome string, cancel context.CancelFunc) (hb
 				return fmt.Errorf("client ended terminal on stdin EOF before delayed output: message=%v error=%v", next, err)
 			case <-time.After(150 * time.Millisecond):
 			}
-			if outcome == "cancel" {
+			if outcome == "cancel" || outcome == "disconnect" {
 				cancel()
 				if err := <-received; err != nil {
 					return err
@@ -200,17 +208,27 @@ func shPipelineMock(t *testing.T, outcome string, cancel context.CancelFunc) (hb
 }
 
 func TestShPipelineEOFEncryptedDelayedOutput(t *testing.T) {
-	for _, outcome := range []string{"success", "peer error", "nonzero exit", "cancel"} {
+	key, err := parseDisconnectKey(defaultDisconnectKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, outcome := range []string{"success", "open stdin", "peer error", "nonzero exit", "cancel"} {
 		t.Run(outcome, func(t *testing.T) {
 			input, writer, err := os.Pipe()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer input.Close()
-			if _, err := io.WriteString(writer, shPipelineInput); err != nil {
+			if _, err := io.WriteString(writer, shPipelineInputFor(outcome)); err != nil {
 				t.Fatal(err)
 			}
-			writer.Close()
+			if outcome == "open stdin" {
+				// A user at a keyboard never sends EOF: the remote exit alone has
+				// to end the session while the stdin reader is still blocked.
+				defer writer.Close()
+			} else {
+				writer.Close()
+			}
 			output, err := os.CreateTemp(t.TempDir(), "pipeline-output")
 			if err != nil {
 				t.Fatal(err)
@@ -222,9 +240,9 @@ func TestShPipelineEOFEncryptedDelayedOutput(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
 			opts, done := shPipelineMock(t, outcome, cancel)
-			err = runShInteractiveContext(ctx, opts)
+			err = runShInteractiveContext(ctx, opts, key)
 			switch outcome {
-			case "success":
+			case "success", "open stdin":
 				if err != nil {
 					t.Fatal(err)
 				}
