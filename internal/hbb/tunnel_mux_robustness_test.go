@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -346,4 +347,217 @@ func TestMuxPipeContextCancellationBlockedLocalWriteSendsClose(t *testing.T) {
 		t.Fatalf("peer frame after cancellation = %T, want Close", frame.GetUnion())
 	}
 	tc.expectNoChannelFrame(80 * time.Millisecond)
+}
+
+type muxStalledLocal struct {
+	writeStarted chan struct{}
+	writeOnce    sync.Once
+	closed       chan struct{}
+	closeOnce    sync.Once
+}
+
+func newMuxStalledLocal() *muxStalledLocal {
+	return &muxStalledLocal{writeStarted: make(chan struct{}), closed: make(chan struct{})}
+}
+
+func (l *muxStalledLocal) Read([]byte) (int, error) {
+	<-l.closed
+	return 0, net.ErrClosed
+}
+
+func (l *muxStalledLocal) Write(p []byte) (int, error) {
+	l.writeOnce.Do(func() { close(l.writeStarted) })
+	<-l.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (l *muxStalledLocal) Close() error {
+	l.closeOnce.Do(func() { close(l.closed) })
+	return nil
+}
+
+func TestMuxPipeContextPeerCloseStalledLocalWriterCancel(t *testing.T) {
+	tc := newMuxTestClient(t)
+	ch, _ := tc.openWithPeer("localhost", 22)
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), time.Second)
+	defer cancelWait()
+	if err := ch.WaitOpened(waitCtx); err != nil {
+		t.Fatal(err)
+	}
+	local := newMuxStalledLocal()
+	ctx, cancel := context.WithCancel(context.Background())
+	pipeDone := make(chan error, 1)
+	go func() { pipeDone <- ch.PipeContext(ctx, local) }()
+	if err := tc.sendData(ch.ID(), bytes.Repeat([]byte{'p'}, 512)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-local.writeStarted:
+	case <-time.After(time.Second):
+		t.Fatal("pipe never blocked writing to stalled local")
+	}
+	if err := tc.sendClose(ch.ID()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for !ch.isPeerClose() {
+		if time.Now().After(deadline) {
+			t.Fatal("peer Close was not applied")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Let the watcher observe the peer Close before cancellation; it must keep
+	// observing ctx even though ch.done is already closed.
+	time.Sleep(30 * time.Millisecond)
+	select {
+	case err := <-pipeDone:
+		t.Fatalf("PipeContext returned before cancellation: %v", err)
+	default:
+	}
+	start := time.Now()
+	cancel()
+	select {
+	case err := <-pipeDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("PipeContext error = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("PipeContext did not return after cancellation with peer Close and stalled local writer")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("cancellation took %v, want prompt return", elapsed)
+	}
+	select {
+	case <-local.closed:
+	default:
+		t.Fatal("cancellation did not close stalled local stream")
+	}
+	tc.expectNoChannelFrame(80 * time.Millisecond)
+}
+
+type muxGateWriteConn struct {
+	net.Conn
+	blockNext    atomic.Bool
+	started      chan struct{}
+	release      chan struct{}
+	pipeFinished atomic.Bool
+	violation    atomic.Bool
+}
+
+func (c *muxGateWriteConn) Write(p []byte) (int, error) {
+	if c.blockNext.CompareAndSwap(true, false) {
+		close(c.started)
+		<-c.release
+		if c.pipeFinished.Load() {
+			c.violation.Store(true)
+		}
+	}
+	return c.Conn.Write(p)
+}
+
+func TestMuxWriteLoopDoesNotWriteFrameAfterCancel(t *testing.T) {
+	clientRaw, peerRaw := net.Pipe()
+	defer peerRaw.Close()
+	defer clientRaw.Close()
+	gated := &muxGateWriteConn{
+		Conn:    clientRaw,
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	var key [32]byte
+	for i := range key {
+		key[i] = byte(i + 41)
+	}
+	clientSC := NewSecureConn(gated)
+	peerSC := NewSecureConn(peerRaw)
+	clientSC.SetKey(key)
+	peerSC.SetKey(key)
+	clientSC.SetMaxPacketLength(MuxMaxPacket)
+	peerSC.SetMaxPacketLength(MuxMaxPacket)
+	conn := &Conn{sc: clientSC, opts: DialOpts{Context: context.Background()}}
+	mux := newMuxTunnel(conn)
+	defer func() {
+		_ = mux.Close()
+		_ = mux.Wait()
+		_ = peerSC.Close()
+	}()
+	peerDone := make(chan struct{})
+	go func() {
+		defer close(peerDone)
+		for {
+			raw, err := peerSC.ReadMessage()
+			if err != nil {
+				return
+			}
+			msg := &pb.Message{}
+			if proto.Unmarshal(raw, msg) != nil {
+				continue
+			}
+			if pfc := msg.GetPortForwardChannel(); pfc != nil {
+				if open := pfc.GetOpen(); open != nil {
+					out, err := proto.Marshal(&pb.Message{Union: &pb.Message_PortForwardChannel{PortForwardChannel: &pb.PortForwardChannel{
+						Union: &pb.PortForwardChannel_Opened{Opened: &pb.PortForwardOpened{
+							ChannelId: open.GetChannelId(), Success: true, Window: MuxChannelWindow,
+						}},
+					}}})
+					if err != nil {
+						return
+					}
+					if _, err := peerSC.Write(out); err != nil {
+						return
+					}
+				}
+			}
+		}
+	}()
+	openCtx, cancelOpen := context.WithTimeout(context.Background(), time.Second)
+	defer cancelOpen()
+	ch, err := mux.Open(openCtx, "localhost", 22)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ch.WaitOpened(openCtx); err != nil {
+		t.Fatal(err)
+	}
+	local, user := net.Pipe()
+	defer user.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	pipeDone := make(chan error, 1)
+	go func() { pipeDone <- ch.PipeContext(ctx, local) }()
+	gated.blockNext.Store(true)
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := user.Write([]byte("blocked-frame"))
+		writeDone <- err
+	}()
+	select {
+	case <-gated.started:
+	case <-time.After(time.Second):
+		t.Fatal("writeLoop did not reach gated data write")
+	}
+	cancel()
+	select {
+	case err := <-pipeDone:
+		gated.pipeFinished.Store(true)
+		t.Logf("PipeContext returned before gated write released: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(gated.release)
+	select {
+	case err := <-pipeDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("PipeContext error = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("PipeContext did not return after gated write released")
+	}
+	select {
+	case <-writeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("local writer did not unblock after cancellation")
+	}
+	if gated.violation.Load() {
+		t.Fatal("writeLoop sent a frame after cancellation completed")
+	}
+	_ = peerDone
 }

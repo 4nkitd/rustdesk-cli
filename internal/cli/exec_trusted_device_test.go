@@ -247,11 +247,32 @@ func TestExecTrustedDeviceDirectIPRejectedBeforeDial(t *testing.T) {
 	saveExecTestConfig(t, &config.Config{
 		Peers: map[string]config.Peer{direct: {Name: "direct", Password: "pw"}},
 	})
-	stdout, stderr, err := runExecCLI(t, "exec", "--trust-device", "--target", direct, "--json", "--timeout", "1s", "--", "true")
+	auditPath := filepath.Join(t.TempDir(), "direct-reject.jsonl")
+	stdout, stderr, err := runExecCLI(t, "exec", "--trust-device", "--target", direct, "--json",
+		"--server", "srv.example", "--audit-log", auditPath, "--timeout", "1s", "--", "true")
 	if err == nil || !strings.Contains(err.Error(), "direct-IP") || !strings.Contains(err.Error(), "trusted-device") {
 		t.Fatalf("direct-IP trust rejection = %v stdout=%q stderr=%q", err, stdout, stderr)
 	}
 	assertNoTCPConnection(t, listener, 80*time.Millisecond)
+	events := readAuditEvents(t, auditPath)
+	var failure map[string]any
+	for _, event := range events {
+		if event["action"] == "exec" && event["outcome"] == "failure" {
+			failure = event
+		}
+	}
+	if failure == nil {
+		t.Fatalf("missing exec failure audit event: %v", events)
+	}
+	if failure["peer_id"] != direct {
+		t.Fatalf("failure audit peer_id = %v, want %q; events=%v", failure["peer_id"], direct, events)
+	}
+	if failure["server"] != "srv.example" {
+		t.Fatalf("failure audit server = %v, want srv.example; events=%v", failure["server"], events)
+	}
+	if msg, _ := failure["error"].(string); !strings.Contains(msg, "direct-IP") {
+		t.Fatalf("failure audit error = %q, want direct-IP rejection", msg)
+	}
 }
 
 func TestExecTrustedDeviceRejectedTokenHintsReadOnlyAndOTPFallback(t *testing.T) {
@@ -412,4 +433,75 @@ func TestExecPerHostTrustedDeviceIsolation(t *testing.T) {
 
 func hexOf(token []byte) string {
 	return fmt.Sprintf("%x", token)
+}
+
+func TestExecTrustedDeviceParallelEnrollmentSavesBothTokens(t *testing.T) {
+	setupExecTestEnv(t)
+	tokens := map[string][]byte{
+		"111111111": trustedToken(0x91),
+		"222222222": trustedToken(0x92),
+	}
+	mock := newTrustedCLIMock(t, "111111111", func(m *trustedCLIMock, sc *hbb.SecureConn, login *pb.LoginRequest) error {
+		id := login.GetUsername()
+		token, ok := tokens[id]
+		if !ok {
+			return fmt.Errorf("unexpected login user %q", id)
+		}
+		if !login.GetTrustedDeviceV2Supported() || len(login.GetTrustedDeviceV2Token()) != 0 {
+			return errors.New("parallel enrollment login did not advertise v2 cleanly")
+		}
+		if err := statusWritePeerMsg(sc, trustedPeerError("2FA Required", true)); err != nil {
+			return err
+		}
+		msg := &pb.Message{}
+		if err := statusReadPeerMsg(sc, msg); err != nil {
+			return err
+		}
+		auth := msg.GetAuth_2Fa()
+		if auth == nil || auth.GetCode() != "012345" || !auth.GetTrustThisDevice() {
+			return errors.New("parallel enrollment Auth2FA did not request trusted device")
+		}
+		m.recordAuth(auth)
+		if err := statusWritePeerMsg(sc, execTrustedPeerSuccess(token, true)); err != nil {
+			return err
+		}
+		return execTrustedTerminalExchange(sc, "enrolled-"+id+"\n")
+	})
+	mock.addPeerID("222222222")
+	saveExecTestConfig(t, &config.Config{
+		Server: mock.rvAddr,
+		Key:    mock.key,
+		Peers: map[string]config.Peer{
+			"111111111": {Name: "peer-a", Password: "pw"},
+			"222222222": {Name: "peer-b", Password: "pw"},
+		},
+		Tags: map[string][]string{},
+	})
+	stdout, stderr, err := runExecCLI(t, "exec", "--trust-device", "--otp", "012345",
+		"--target", "111111111", "--target", "222222222", "--parallel", "2",
+		"--json", "--relay", "--timeout", "3s", "--", "echo", "hi")
+	if err != nil {
+		t.Fatalf("parallel enrollment failed: %v\nstdout=%s\nstderr=%s", err, stdout, stderr)
+	}
+	var summary execSummaryJSON
+	if err := json.Unmarshal([]byte(stdout), &summary); err != nil || !summary.Success || len(summary.Results) != 2 {
+		t.Fatalf("parallel enrollment JSON = %q err=%v", stdout, err)
+	}
+	if len(mock.authRequests()) != 2 {
+		t.Fatalf("enrollment Auth2FA count = %d, want 2", len(mock.authRequests()))
+	}
+	loaded, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range tokens {
+		stored, scope, ok := loaded.TrustedDevice(id)
+		if !ok || scope != mock.scope() {
+			t.Fatalf("%s stored trusted device = %q scope=%q ok=%v", id, stored, scope, ok)
+		}
+		decrypted, err := hbb.DecryptTrustedDeviceToken(stored)
+		if err != nil || !bytes.Equal(decrypted, want) {
+			t.Fatalf("%s decrypted token = %x, %v; want %x", id, decrypted, err, want)
+		}
+	}
 }

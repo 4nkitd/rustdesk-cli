@@ -33,8 +33,10 @@ func newDoctorCmd() *cobra.Command {
 
 const diagnosticHelp = `Connect to one peer, authenticate in a read-only session, and close it.
 The timeout applies to each connection phase and separately to authentication.
-Capabilities are peer advertisements from the probed connection's PeerInfo;
-port_forward_mux is only meaningful and populated on a port-forward login.
+Capabilities report advertised or not_advertised from the probed connection's
+PeerInfo features (unknown when PeerInfo or features are absent). Diagnostics
+uses a default connection, so port_forward_mux is normally not_advertised or
+unknown here and is meaningful only for port-forward connections.
 Permissions are announcements observed during this short probe; missing
 announcements remain unknown. Success does not establish permission to run
 terminals, tunnels, or file operations.

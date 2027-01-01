@@ -189,16 +189,19 @@ type tunnelDialer interface {
 
 // configuredTunnelDialer rebuilds DialOpts from current config/flags for each
 // connection so enrolled trusted-device tokens are reused by later mappings,
-// accepts and re-probes. It serializes connection setup so one enrollment
-// does not race another against the conditional-save check, and its OTP copy
-// is consumed by the first connection attempt only.
+// accepts and re-probes. Normal dials run concurrently; only explicit
+// trusted-device enrollment dials serialize through a context-aware gate so
+// one enrollment does not race another against the conditional-save check.
+// Its OTP copy is consumed by the first connection attempt only.
 type configuredTunnelDialer struct {
 	cmd         *cobra.Command
 	peerID      string
 	password    string
 	trustDevice bool
-	mu          sync.Mutex
+	otpMu       sync.Mutex
 	otpPending  string
+	gateOnce    sync.Once
+	enrollGate  chan struct{}
 }
 
 func newConfiguredTunnelDialer(cmd *cobra.Command, peerID, password string, trustDevice bool) (*configuredTunnelDialer, error) {
@@ -215,6 +218,8 @@ func newConfiguredTunnelDialer(cmd *cobra.Command, peerID, password string, trus
 }
 
 func (d *configuredTunnelDialer) dialOpts(ctx context.Context) (hbb.DialOpts, error) {
+	d.otpMu.Lock()
+	defer d.otpMu.Unlock()
 	opts, err := dialOptsFromConfig(d.cmd, d.peerID, d.password, pb.ConnType_PORT_FORWARD, d.trustDevice, d.otpPending)
 	if err != nil {
 		return hbb.DialOpts{}, err
@@ -224,9 +229,35 @@ func (d *configuredTunnelDialer) dialOpts(ctx context.Context) (hbb.DialOpts, er
 	return opts, nil
 }
 
+func (d *configuredTunnelDialer) acquireDialSlot(ctx context.Context) (func(), error) {
+	if !d.trustDevice {
+		return func() {}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d.gateOnce.Do(func() { d.enrollGate = make(chan struct{}, 1) })
+	select {
+	case d.enrollGate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-d.enrollGate
+			return nil, err
+		}
+		return func() { <-d.enrollGate }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func (d *configuredTunnelDialer) DialForward(ctx context.Context, host string, port int32, requestMux bool) (*hbb.DialTunnelResult, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	release, err := d.acquireDialSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	opts, err := d.dialOpts(ctx)
 	if err != nil {
 		return nil, err
@@ -235,8 +266,14 @@ func (d *configuredTunnelDialer) DialForward(ctx context.Context, host string, p
 }
 
 func (d *configuredTunnelDialer) DialLegacy(ctx context.Context, host string, port int32) (*hbb.Tunnel, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	release, err := d.acquireDialSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	opts, err := d.dialOpts(ctx)
 	if err != nil {
 		return nil, err

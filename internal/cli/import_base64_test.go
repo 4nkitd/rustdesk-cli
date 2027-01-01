@@ -238,3 +238,76 @@ func TestImportGUIMigrationKeepsStaleName(t *testing.T) {
 		t.Errorf("peers = %+v, want %s to keep its password and gain the stale name", cfg.Peers, id)
 	}
 }
+
+func TestImportGUIMigrationPreservesTrustedDeviceCredential(t *testing.T) {
+	const stale, id = "base64_W2ZlODA6OjFdOjIxMTE4", "[fe80::1]:21118"
+	peersDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(peersDir, stale+".toml"), []byte("password = [48, 48, 65]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		decoded   *config.Peer
+		wantToken string
+		wantScope string
+	}{
+		{
+			name:      "moves stale credential to decoded entry",
+			wantToken: "stale-encrypted-token",
+			wantScope: "v2|server:21116|stale-scope",
+		},
+		{
+			name: "fills empty decoded credential from stale entry",
+			decoded: &config.Peer{
+				Name: "decoded-name",
+			},
+			wantToken: "stale-encrypted-token",
+			wantScope: "v2|server:21116|stale-scope",
+		},
+		{
+			name: "keeps newer decoded credential instead of stale one",
+			decoded: &config.Peer{
+				Password:           "newpw",
+				TrustedDeviceToken: "new-encrypted-token",
+				TrustedDeviceScope: "v2|server:21116|new-scope",
+			},
+			wantToken: "new-encrypted-token",
+			wantScope: "v2|server:21116|new-scope",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RDC_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Peers[stale] = config.Peer{
+				Password:           "stalepw",
+				Name:               "stale-name",
+				TrustedDeviceToken: "stale-encrypted-token",
+				TrustedDeviceScope: "v2|server:21116|stale-scope",
+			}
+			if tc.decoded != nil {
+				cfg.Peers[id] = *tc.decoded
+			}
+			if err := cfg.Save(); err != nil {
+				t.Fatal(err)
+			}
+			runImportGUI(t, peersDir)
+			cfg, err = config.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := cfg.Peers[stale]; ok {
+				t.Fatalf("stale encoded ID survived: %+v", cfg.Peers)
+			}
+			peer, ok := cfg.Peers[id]
+			if !ok {
+				t.Fatalf("decoded peer %s missing: %+v", id, cfg.Peers)
+			}
+			if peer.TrustedDeviceToken != tc.wantToken || peer.TrustedDeviceScope != tc.wantScope {
+				t.Fatalf("decoded credential = %q / %q, want %q / %q", peer.TrustedDeviceToken, peer.TrustedDeviceScope, tc.wantToken, tc.wantScope)
+			}
+		})
+	}
+}

@@ -207,9 +207,10 @@ func runExecWith(cmd *cobra.Command, args []string, execute execHostExecutor) (e
 		return err
 	}
 	if trustDevice {
-		if err := validateExecTrustedTargets(peers); err != nil {
+		if peerID, err := validateExecTrustedTargets(peers); err != nil {
 			auditErr := writeAuditEvent(cmd, AuditEvent{
 				Action:  "exec",
+				PeerID:  peerID,
 				Server:  selectionServer,
 				Outcome: "failure",
 				Error:   err.Error(),
@@ -468,13 +469,13 @@ func selectExecPeersWith(cmd *cobra.Command, targets, tags []string, onlineOnly 
 	return peers, nil
 }
 
-func validateExecTrustedTargets(peers []execPeer) error {
+func validateExecTrustedTargets(peers []execPeer) (string, error) {
 	for _, peer := range peers {
 		if (hbb.DialOpts{PeerID: peer.ID}).IsDirect() {
-			return errTrustedDeviceDirectUnsupported
+			return peer.ID, errTrustedDeviceDirectUnsupported
 		}
 	}
-	return nil
+	return "", nil
 }
 
 func checkExecPolicyTarget(cmd *cobra.Command, cfg *config.Config, id string) error {

@@ -499,3 +499,106 @@ func TestTunnelTrustedDevicePolicyAndDirectIPRejectedBeforeDial(t *testing.T) {
 	}
 	assertNoTCPConnection(t, listener, 80*time.Millisecond)
 }
+
+func TestTunnelStalledProbeDoesNotBlockNormalParallelMappingDial(t *testing.T) {
+	setupExecTestEnv(t)
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	var reachedOnce sync.Once
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	peer := startTunnelMockPeerConfig(t, tunnelMockPeerConfig{
+		features: &pb.Features{PortForwardMux: true},
+		handle:   tunnelMuxEchoSession,
+		loginGate: func(n int) <-chan struct{} {
+			if n == 1 {
+				reachedOnce.Do(func() { close(reached) })
+				return release
+			}
+			return nil
+		},
+	})
+	cmd := tunnelTestCommand(t, "--yes", "--timeout", "2s")
+	dialer, err := newConfiguredTunnelDialer(cmd, peer.addr(), "pw", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h1 := startTunnelDialerHarness(t, dialer, forwardSpec{host: "localhost", port: 22}, 8)
+	h2 := startTunnelDialerHarness(t, dialer, forwardSpec{host: "localhost", port: 23}, 8)
+	first := tunnelDialLocal(t, h1.addr)
+	defer first.Close()
+	select {
+	case <-reached:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first mapping probe did not reach stalled peer")
+	}
+	second := tunnelDialLocal(t, h2.addr)
+	tunnelEchoRoundTrip(t, second, "parallel-mapping")
+	second.Close()
+	releaseOnce.Do(func() { close(release) })
+	tunnelEchoRoundTrip(t, first, "after-release")
+}
+
+func TestTunnelTrustDialWaitHonorsContextCancellation(t *testing.T) {
+	setupExecTestEnv(t)
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	var reachedOnce sync.Once
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	mock := newTrustedCLIMock(t, "123456789", func(m *trustedCLIMock, sc *hbb.SecureConn, login *pb.LoginRequest) error {
+		reachedOnce.Do(func() { close(reached) })
+		<-release
+		return statusWritePeerMsg(sc, tunnelTrustedPeerSuccess(nil, nil))
+	})
+	saveExecTestConfig(t, mock.config("pw"))
+	cmd := tunnelTestCommand(t, "--trust-device", "--otp", "012345", "--relay", "--timeout", "2s")
+	dialer, err := newConfiguredTunnelDialer(cmd, "123456789", "pw", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstDone := make(chan error, 1)
+	go func() {
+		result, err := dialer.DialForward(context.Background(), "localhost", 22, true)
+		if result != nil {
+			if result.Mux != nil {
+				_ = result.Mux.Close()
+				_ = result.Mux.Wait()
+			}
+			if result.Legacy != nil {
+				_ = result.Legacy.Close()
+			}
+		}
+		firstDone <- err
+	}()
+	select {
+	case <-reached:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first trusted-device dial did not reach peer")
+	}
+	waitCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	result, err := dialer.DialForward(waitCtx, "localhost", 22, true)
+	if result != nil {
+		t.Fatal("canceled waiting dial returned a tunnel")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiting DialForward error = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("canceled waiting dial took %v", elapsed)
+	}
+	if logins := mock.loginRequests(); len(logins) != 1 {
+		t.Fatalf("logins = %d, want 1 while serialized enrollment is stalled", len(logins))
+	}
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case err := <-firstDone:
+		if err != nil {
+			t.Fatalf("first trusted-device dial failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first trusted-device dial did not finish after release")
+	}
+}

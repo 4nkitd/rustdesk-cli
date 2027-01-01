@@ -628,10 +628,22 @@ func (m *MuxTunnel) writeLoop() {
 		if item.echo {
 			m.echoPending.Add(-1)
 		}
-		if item.channel != nil && (item.kind == muxFrameData || item.kind == muxFrameOpen) && item.channel.shouldDropQueued() {
-			continue
+		var err error
+		if ch := item.channel; ch != nil && (item.kind == muxFrameData || item.kind == muxFrameOpen) {
+			// Hold outMu across the drop check and the write so channel
+			// cancellation cannot linearize between them and emit a frame
+			// after cancellation.
+			ch.outMu.Lock()
+			if ch.shouldDropQueued() {
+				ch.outMu.Unlock()
+				continue
+			}
+			err = m.sendMessage(item.msg)
+			ch.outMu.Unlock()
+		} else {
+			err = m.sendMessage(item.msg)
 		}
-		if err := m.sendMessage(item.msg); err != nil {
+		if err != nil {
 			if errors.Is(err, errMuxSendStopped) {
 				return
 			}
@@ -825,23 +837,24 @@ type MuxChannel struct {
 	id     int32
 	credit *SendCredit
 
-	mu           sync.Mutex
-	outMu        sync.Mutex
-	recv         *RecvWindow
-	inbound      []muxChunk
-	inboundHead  int
-	wait         chan struct{}
-	opened       bool
-	openedErr    error
-	openedCh     chan struct{}
-	openedClosed bool
-	terminated   bool
-	termKind     muxTermKind
-	termErr      error
-	done         chan struct{}
-	dropQueued   bool
-	closeSent    bool
-	pending      *muxChunk
+	mu            sync.Mutex
+	outMu         sync.Mutex
+	recv          *RecvWindow
+	inbound       []muxChunk
+	inboundHead   int
+	wait          chan struct{}
+	opened        bool
+	openedErr     error
+	openedCh      chan struct{}
+	openedClosed  bool
+	terminated    bool
+	termKind      muxTermKind
+	termErr       error
+	done          chan struct{}
+	dropQueued    bool
+	closeSent     bool
+	pipeCancelErr error
+	pending       *muxChunk
 }
 
 func newMuxChannel(tunnel *MuxTunnel, id int32) *MuxChannel {
@@ -861,7 +874,18 @@ func (ch *MuxChannel) ID() int32 { return ch.id }
 func (ch *MuxChannel) shouldDropQueued() bool {
 	ch.mu.Lock()
 	defer ch.mu.Unlock()
-	return ch.dropQueued
+	return ch.dropQueued || ch.pipeCancelErr != nil
+}
+
+func (ch *MuxChannel) markPipeCancel(err error) {
+	if err == nil {
+		return
+	}
+	ch.mu.Lock()
+	if ch.pipeCancelErr == nil {
+		ch.pipeCancelErr = err
+	}
+	ch.mu.Unlock()
 }
 
 func (ch *MuxChannel) signalLocked() {
@@ -957,19 +981,24 @@ func (ch *MuxChannel) terminateLocalDrop(cause error) bool {
 
 func (ch *MuxChannel) terminateLocalMode(cause error, notifyPeer, dropQueued bool) bool {
 	ch.outMu.Lock()
-	defer ch.outMu.Unlock()
 	ch.mu.Lock()
+	if ch.pipeCancelErr != nil {
+		cause = ch.pipeCancelErr
+		dropQueued = true
+	}
 	kind := termLocalEOF
 	if cause != nil {
 		kind = termLocalErr
 	}
 	if !ch.terminateLocked(kind, cause, dropQueued) {
 		ch.mu.Unlock()
+		ch.outMu.Unlock()
 		return false
 	}
 	sendClose := notifyPeer && !ch.closeSent
 	ch.closeSent = true
 	ch.mu.Unlock()
+	ch.outMu.Unlock()
 	if sendClose {
 		_ = ch.tunnel.enqueueData(muxOutbound{
 			kind:    muxFrameClose,
@@ -1172,8 +1201,11 @@ func (ch *MuxChannel) sendData(p []byte) error {
 	ch.outMu.Lock()
 	defer ch.outMu.Unlock()
 	ch.mu.Lock()
-	if ch.terminated || ch.dropQueued {
+	if ch.terminated || ch.dropQueued || ch.pipeCancelErr != nil {
 		err := ch.pipelineErrorLocked()
+		if !ch.terminated && ch.pipeCancelErr != nil {
+			err = ch.pipeCancelErr
+		}
 		ch.mu.Unlock()
 		if errors.Is(err, errMuxChannelComplete) {
 			return errMuxChannelClosed
@@ -1297,15 +1329,23 @@ func (ch *MuxChannel) PipeContext(ctx context.Context, local io.ReadWriteCloser)
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
-		select {
-		case <-ch.done:
-			if !ch.isPeerClose() {
+		done := ch.done
+		ctxDone := ctx.Done()
+		for {
+			select {
+			case <-done:
+				done = nil
+				if !ch.isPeerClose() {
+					closeLocal()
+				}
+			case <-ctxDone:
+				ctxDone = nil
+				ch.markPipeCancel(ctx.Err())
 				closeLocal()
+				ch.terminateLocalDrop(ctx.Err())
+			case <-stopWatch:
+				return
 			}
-		case <-ctx.Done():
-			ch.terminateLocalDrop(ctx.Err())
-			closeLocal()
-		case <-stopWatch:
 		}
 	}()
 	results := make(chan error, 2)
@@ -1319,6 +1359,9 @@ func (ch *MuxChannel) PipeContext(ctx context.Context, local io.ReadWriteCloser)
 	second := <-results
 	close(stopWatch)
 	<-watchDone
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if first != nil {
 		return first
 	}

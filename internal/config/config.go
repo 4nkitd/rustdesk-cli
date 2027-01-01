@@ -49,7 +49,19 @@ func Path() string {
 	return filepath.Join(home, ".config", "rdcli", "config.toml")
 }
 
+// configMu serializes in-process config file reads and writes. Load takes the
+// read lock so concurrent readers never observe a partial atomic replacement,
+// while Save and Update take the write lock so updates cannot be lost or race
+// with an open read on Windows. It does not provide a cross-process lock.
+var configMu sync.RWMutex
+
 func Load() (*Config, error) {
+	configMu.RLock()
+	defer configMu.RUnlock()
+	return loadLocked()
+}
+
+func loadLocked() (*Config, error) {
 	cfg := &Config{Peers: map[string]Peer{}, Tags: map[string][]string{}}
 	path := Path()
 	info, err := os.Lstat(path)
@@ -184,6 +196,12 @@ func (c *Config) parse(data []byte) error {
 }
 
 func (c *Config) Save() error {
+	configMu.Lock()
+	defer configMu.Unlock()
+	return c.saveLocked()
+}
+
+func (c *Config) saveLocked() error {
 	var b strings.Builder
 	b.WriteString("server = ")
 	b.WriteString(quote(c.Server))
@@ -387,24 +405,22 @@ func (c *Config) TrustedDevice(id string) (token, scope string, ok bool) {
 	return p.TrustedDeviceToken, p.TrustedDeviceScope, true
 }
 
-var configUpdateMu sync.Mutex
-
-// Update reloads the config under an in-process lock, applies fn, and replaces
-// the config file atomically. It serializes concurrent Update callers in this
-// process only; there is no cross-process lock, so separate processes can still
-// lose updates. Save rewrites the normalized file and drops comments and
-// unknown keys.
+// Update reloads the config under the in-process write lock, applies fn, and
+// replaces the config file atomically. It serializes concurrent Update callers
+// and excludes concurrent Load in this process only; there is no cross-process
+// lock, so separate processes can still lose updates. Save rewrites the
+// normalized file and drops comments and unknown keys.
 func Update(fn func(*Config) error) error {
-	configUpdateMu.Lock()
-	defer configUpdateMu.Unlock()
-	cfg, err := Load()
+	configMu.Lock()
+	defer configMu.Unlock()
+	cfg, err := loadLocked()
 	if err != nil {
 		return err
 	}
 	if err := fn(cfg); err != nil {
 		return err
 	}
-	return cfg.Save()
+	return cfg.saveLocked()
 }
 
 // GUIAccessToken returns the access token stored by the RustDesk desktop app
