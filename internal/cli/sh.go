@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"regexp"
 	"strings"
 	"time"
@@ -240,24 +239,11 @@ func runShInteractiveContext(ctx context.Context, opts hbb.DialOpts, disconnectK
 		}()
 	}
 
-	sigCh := make(chan os.Signal, 1)
-	notifySigwinch(sigCh)
-	defer signal.Stop(sigCh)
 	done := make(chan struct{})
 	defer close(done)
-
-	go func() {
-		for {
-			select {
-			case <-done:
-				return
-			case <-sigCh:
-				if c, r, err := term.GetSize(stdoutFd); err == nil && c > 0 && r > 0 {
-					_ = ts.Resize(uint32(r), uint32(c))
-				}
-			}
-		}
-	}()
+	watchTerminalSize(done, cols, rows, func() (int, int, error) { return term.GetSize(stdoutFd) }, func(cols, rows int) {
+		_ = ts.Resize(uint32(rows), uint32(cols))
+	})
 
 	inputErr := make(chan error, 1)
 	inputCtx, cancelInput := context.WithCancel(ctx)
