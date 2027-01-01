@@ -553,3 +553,46 @@ func TestTrustedDeviceCLIScopeMismatchIdentityChangeOmitsToken(t *testing.T) {
 		t.Fatal("scope mismatch changed config")
 	}
 }
+
+func TestTrustedDeviceCLIServerErrorClearsTokenWithTrustDevice(t *testing.T) {
+	setupExecTestEnv(t)
+	oldToken := trustedToken(0x41)
+	encrypted, err := hbb.EncryptTrustedDeviceToken(oldToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock := newTrustedCLIMock(t, "123456789", func(m *trustedCLIMock, sc *hbb.SecureConn, login *pb.LoginRequest) error {
+		if !bytes.Equal(login.GetTrustedDeviceV2Token(), oldToken) {
+			return errors.New("stale token not sent")
+		}
+		return statusWritePeerMsg(sc, trustedPeerError("Trusted-device credential expired or was revoked; reconnect and authenticate again", true))
+	})
+	cfg := mock.config("pw")
+	cfg.SetTrustedDevice("123456789", encrypted, mock.scope())
+	saveExecTestConfig(t, cfg)
+
+	out, err := runCLI(t, "doctor", "123456789", "--relay", "--timeout", "2s")
+	if err == nil || !strings.Contains(err.Error(), "Trusted-device credential expired or was revoked") && !strings.Contains(err.Error(), "expired or was revoked") {
+		t.Fatalf("doctor server error = %v out=%q", err, out)
+	}
+	cfgAfter, loadErr := config.Load()
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if got, _, ok := cfgAfter.TrustedDevice("123456789"); !ok || got != encrypted {
+		t.Fatal("read-only doctor cleared server-rejected token")
+	}
+
+	out, err = runCLI(t, "doctor", "123456789", "--trust-device", "--relay", "--timeout", "2s")
+	var de *hbb.DiagnosticError
+	if !errors.As(err, &de) || de.Code != "trusted_device_rejected" {
+		t.Fatalf("explicit trust-device server error = %T %v out=%q", err, err, out)
+	}
+	cfgAfter, loadErr = config.Load()
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if _, _, ok := cfgAfter.TrustedDevice("123456789"); ok {
+		t.Fatal("explicit --trust-device did not clear server-rejected token")
+	}
+}
