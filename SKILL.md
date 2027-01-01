@@ -90,6 +90,8 @@ rdcli config check                     # path, type, mode, owner; no file conten
 printf '%s' "$TOKEN" | rdcli auth set --stdin
 ```
 
+Direct-only WebSocket rendezvous servers are also supported with `--server wss://host/ws/id --key <server-ed25519-pubkey>` (or config `server`/`key`). They have no relay and no NAT probe: `--relay` fails with a direct-only error, a peer must be reachable at the direct address/port returned by the server, and the public key must match the server's `GET /key`. Example backup Worker: `wss://rustdesk-rendezvous.4nkitd.workers.dev/ws/id`; benchmark evidence in the repo README shows it is a backup, not a latency win over public TCP.
+
 Save a peer password by exact ID using a secret input path:
 
 ```sh

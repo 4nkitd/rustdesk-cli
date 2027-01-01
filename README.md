@@ -44,6 +44,43 @@ rdcli -c home-pc ls C:/Users/jane                 # list remote files (--json fo
 
 Refs match an exact configured ID, a case-insensitive name substring, or a tag; an exact raw RustDesk ID or direct IP also works. Multiple matches are an error. Use exact numeric IDs in scripts and for anything consequential.
 
+### WebSocket rendezvous (direct-only)
+
+`--server` / `RDC_SERVER` / config `server` also accept `ws://` or `wss://` URLs (HTTP(S) URLs map to `ws(s)://`; an empty path defaults to `/ws/id`). The server must speak the RustDesk rendezvous protobuf as one binary WebSocket message per frame. This works with the direct-only Cloudflare Worker backup server in [4nkitd/rustdesk-rendezvous-cf](https://github.com/4nkitd/rustdesk-rendezvous-cf):
+
+```sh
+SERVER="wss://rustdesk-rendezvous.4nkitd.workers.dev/ws/id"
+KEY="$(curl -sS https://rustdesk-rendezvous.4nkitd.workers.dev/key | jq -r .key)"
+rdcli ping 1234567890 --server "$SERVER" --key "$KEY"
+rdcli -c 1234567890 status --server "$SERVER" --key "$KEY"
+```
+
+Or set in `~/.config/rdcli/config.toml`:
+
+```toml
+server = "wss://rustdesk-rendezvous.4nkitd.workers.dev/ws/id"
+key = "CuZ8ZQjB71VzBNDafztPQoyVdFDTHBazVFaa64hxPdM="
+```
+
+WebSocket servers are **direct-only**:
+
+- `PunchHoleResponse` supplies the target's direct address and a server-signed peer identity; `rdcli` then dials the peer's TCP port directly. There is no relay: `--relay` and relay fallback fail with `relay is not supported with a WebSocket rendezvous server (direct-only)`.
+- TLS protects the WebSocket transport (no separate SecureConn/TCP rendezvous framing); the server-signed peer identity is still verified with `--key` (the server's Ed25519 public key, base64), and the peer handshake stays encrypted.
+- No UDP online probe and no NAT-type probe are attempted for WS servers (`TestNATType` reports unknown). Hostnames in a server URL are required for TLS; credentials in the URL are rejected.
+- Targets must be reachable at the direct address/port the server returns. With the Cloudflare Worker, a registered peer advertises its observed IP plus `DIRECT_PORT` (default 21118), or an explicit `?addr=<ip>[:<port>]` query parameter on its WebSocket registration URL (for example `127.0.0.1:<port>`, LAN, or Tailscale).
+
+Benchmark (same macOS arm64 machine, India network, Cloudflare colo `SIN`, public `rs-ny.rustdesk.com` in New York, 20 samples, 2027-01-02):
+
+| Series | Worker WSS median | Public WSS median | Public TCP median |
+|---|---:|---:|---:|
+| WebSocket handshake | 504.2 ms | 482.0 ms | — |
+| OnlineRequest server RTT | 164.4 ms | 152.0 ms | 157.1 ms |
+| Online query wall (dial + request) | 701.5 ms | 626.2 ms | 318.7 ms |
+| Punch request wall (dial + request) | 642.6 ms | 624.4 ms | 418.3 ms |
+| Full direct Connect (Worker, local mock peer) | 626.2 ms | — | local TCP mock baseline 1.1 ms |
+
+From this vantage the Worker is **not latency-better**: it is roughly tied with the public WebSocket endpoint (~3-12% slower on wall/RTT) and ~1.5-1.7x slower on cold wall than public TCP because each operation pays a TLS+WebSocket handshake. Warm WebSocket request RTT is within ~8% of public TCP. Its value is being a private, direct-only backup rendezvous with no relay dependency (and works where outbound 21116 is blocked). Full results and caveats: [Worker benchmark notes](https://github.com/4nkitd/rustdesk-rendezvous-cf#benchmark-worker-vs-public-rustdesk-rendezvous).
+
 ## Commands
 
 | Command | Purpose |
@@ -98,8 +135,8 @@ Interactive `sh`: type `exit`, or press `Ctrl+Q` to disconnect locally even when
 `~/.config/rdcli/config.toml` (override with `$RDC_CONFIG`, mode `0600`):
 
 ```toml
-server = ""                 # empty = public rustdesk.com servers
-key = ""                    # self-hosted licence key
+server = ""                 # empty = public rustdesk.com servers; or host:port / ws(s):// URL
+key = ""                    # self-hosted licence key, or WebSocket server Ed25519 public key
 access_token = ""           # login token (see `rdcli auth`)
 
 [peers."1234567890"]
@@ -128,7 +165,7 @@ Exit codes: `0` success, `1` runtime/auth/network/policy error, `2` usage error.
 ## Limitations
 
 - No video/audio streaming; screenshot and clipboard are explicit one-off operations, not continuous capture or sync.
-- Direct hole punching uses TCP; some peers need a relay. `--relay` forces a relay attempt, not a successful connection.
+- Direct hole punching uses TCP; some peers need a relay. `--relay` forces a relay attempt, not a successful connection. WebSocket rendezvous servers (`ws://`/`wss://`) are direct-only: no relay, no NAT probing, and the target must be reachable at the direct address returned by the server.
 - Terminal sessions need advertised terminal support and permission. Persistent attach/detach is not implemented. Windows peers need an interactive Windows PowerShell terminal, not `cmd.exe`.
 - Local timeouts and disconnects do not guarantee remote process cancellation. Transfer resume is unavailable.
 - Windows clients refuse downloads and `tunnel --once`.
@@ -139,7 +176,7 @@ Full list and rationale: [docs/USAGE.md](docs/USAGE.md#limitations) and [ROADMAP
 
 ## Verification status
 
-This guide describes **v0.7.0**; see the [changelog](CHANGELOG.md#v070) for trusted-device v2/2FA enrollment, port-forward multiplexing, diagnostics, and their limits. `go vet`, the full test suite, and the race suite pass locally on macOS arm64 with Go 1.27.5; GitHub Actions runs the Linux/macOS race suites, Windows CLI/config/entrypoint tests, and six native build/smoke jobs. The v0.6.0 release workflow passed, its assets were verified against `checksums.txt`, and the downloaded macOS arm64 binary reported `rdcli v0.6.0` (see release evidence in [docs/VERIFICATION.md](docs/VERIFICATION.md)). No live-peer interoperability is claimed for v0.7.0's trusted-device or multiplex features: they are verified with protocol-source research and mock/loopback tests only; live results reported by contributors are marked in their pull requests and the changelog.
+This guide describes **v0.7.0**; see the [changelog](CHANGELOG.md#v070) for trusted-device v2/2FA enrollment, port-forward multiplexing, diagnostics, and their limits. Unreleased WebSocket rendezvous support (`ws://`/`wss://` servers) is documented above and in the [changelog](CHANGELOG.md#unreleased); it is verified with unit, mock, local `wrangler dev`, and deployed Cloudflare Worker tests, including a direct `rdcli` end-to-end connection through the deployed Worker, while the latency comparison shows the Worker is a direct-only backup rather than a latency win over public TCP. `go vet`, the full test suite, and the race suite pass locally on macOS arm64 with Go 1.27.5; GitHub Actions runs the Linux/macOS race suites, Windows CLI/config/entrypoint tests, and six native build/smoke jobs. The v0.6.0 release workflow passed, its assets were verified against `checksums.txt`, and the downloaded macOS arm64 binary reported `rdcli v0.6.0` (see release evidence in [docs/VERIFICATION.md](docs/VERIFICATION.md)). No live-peer interoperability is claimed for v0.7.0's trusted-device or multiplex features: they are verified with protocol-source research and mock/loopback tests only; live results reported by contributors are marked in their pull requests and the changelog.
 
 - [SKILL.md](SKILL.md) — agent playbook: install, safety rules, recipes, output contract, troubleshooting.
 - [docs/USAGE.md](docs/USAGE.md) — full command reference, flags, config, JSON schemas, exit codes, limitations, FAQ.

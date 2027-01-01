@@ -138,6 +138,9 @@ func normalizeRendezvous(server string) string {
 	if server == "" {
 		return DefaultRendezvousServer
 	}
+	if serverIsWebSocket(server) {
+		return normalizeWSServer(server)
+	}
 	if _, _, err := net.SplitHostPort(server); err != nil {
 		return net.JoinHostPort(server, "21116")
 	}
@@ -234,6 +237,10 @@ const natProbeGrace = 100 * time.Millisecond
 func punchContext(ctx context.Context, server, peerID, key, token string, forceRelay bool, connType pb.ConnType, timeout time.Duration) (punchResult, error) {
 	ctx = normalizeContext(ctx)
 	var res punchResult
+
+	if serverIsWebSocket(server) {
+		return punchWSContext(ctx, server, peerID, key, token, forceRelay, connType, timeout)
+	}
 
 	addr := normalizeRendezvous(server)
 	var lastErr error
@@ -434,6 +441,9 @@ func requestRelayViaRendezvous(server, peerID, relayServer, key, token string, s
 
 func requestRelayViaRendezvousContext(ctx context.Context, server, peerID, relayServer, key, token string, secure bool, timeout time.Duration) (string, string, []byte, error) {
 	ctx = normalizeContext(ctx)
+	if serverIsWebSocket(server) {
+		return "", "", nil, errors.New("hbb: no relay server available: WebSocket rendezvous is direct-only")
+	}
 	addr := normalizeRendezvous(server)
 	conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", addr)
 	if err != nil {

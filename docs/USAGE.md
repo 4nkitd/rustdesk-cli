@@ -309,6 +309,33 @@ Report the effective config path and file type/mode/owner without printing file 
 
 Online check via the rendezvous server (exit 0 = online, 1 = offline).
 
+## WebSocket rendezvous servers
+
+`--server`, `RDC_SERVER`, and config `server` accept `ws://` or `wss://` URLs, in addition to `host:port`. `http://`/`https://` are mapped to `ws://`/`wss://`; a URL without a path defaults to `/ws/id`. `rdcli` requires TLS certificate verification for `wss://`, rejects credentials in the URL, and treats each binary WebSocket message as a raw serialized `RendezvousMessage` protobuf (matching RustDesk/hbbs `ws/id` framing). This is intended for direct-only rendezvous servers such as [4nkitd/rustdesk-rendezvous-cf](https://github.com/4nkitd/rustdesk-rendezvous-cf):
+
+```sh
+SERVER="wss://rustdesk-rendezvous.4nkitd.workers.dev/ws/id"
+KEY="CuZ8ZQjB71VzBNDafztPQoyVdFDTHBazVFaa64hxPdM="
+rdcli ping 1234567890 --server "$SERVER" --key "$KEY"
+```
+
+or config:
+
+```toml
+server = "wss://rustdesk-rendezvous.4nkitd.workers.dev/ws/id"
+key = "CuZ8ZQjB71VzBNDafztPQoyVdFDTHBazVFaa64hxPdM="
+```
+
+Behavior and limits:
+
+- `--key`/`RDC_KEY`/config `key` is the rendezvous server's base64 Ed25519 public key; the server signs the peer's identity and `rdcli` verifies it before the encrypted peer handshake. Plain `host:port` servers keep their existing licence-key behavior.
+- `--relay` and automatic relay fallback are not available: `RequestRelay` receives a direct-only refusal and `rdcli` returns the direct-only error instead of silently dialing the relay port.
+- No UDP online probe or NAT-type probe is attempted; `TestNATType` reports `UNKNOWN_NAT`. `Ping`/online queries and `PunchHoleRequest`/online responses use the WebSocket connection; `rdcli` then connects directly to the returned target address on TCP. A target must be reachable there (port-forward, LAN, or a registration `?addr=ip[:port]` such as Tailscale).
+- The TLS transport protects WebSocket rendezvous traffic; unlike TCP hbbs rendezvous, no separate SecureConn/TCP negotiation is performed. Peer login and data stay encrypted by the RustDesk SecureConn handshake.
+- Trusted-device scope, token/key config scoping, and policy `allowed_servers` normalize WS URLs (lowercase scheme/host, default `/ws/id`), so `--server wss://Host` matches config `server = "wss://host/ws/id"`.
+- The Cloudflare Worker returns the registered target's observed IP and `DIRECT_PORT` (default 21118) or its explicit `?addr=` override; it does not resolve hostnames, perform NAT hole punching, or relay. See the Worker README for security notes (anyone knowing an ID can query an online peer's address unless `LICENCE_KEY` is configured).
+- Latency benchmark (2027-01-02, macOS arm64, India network, Cloudflare colo `SIN`, public `rs-ny` in New York, 20 samples): Worker WSS was within roughly 3-12% of public `rs-ny` WSS (online RTT 164.4 ms vs 152.0 ms; cold online query 701.5 ms vs 626.2 ms) and ~1.5-1.7x slower cold than public TCP (`rs-ny:21116`, 318.7 ms) due to the TLS+WebSocket handshake per operation. Treat the Worker as a direct-only backup/private rendezvous, not a latency win.
+
 ## Common flags
 
 | Flag | Env | Description |
@@ -321,8 +348,8 @@ Online check via the rendezvous server (exit 0 = online, 1 = offline).
 | `--otp <code>` | `RDC_OTP` | Peer 2FA code; never saved |
 | `--trust-device` | | Explicitly opt in to enrollment or clearing/re-enrolling a rejected stored credential during a 2FA challenge (requires an encrypted, verified connection; rejected on direct IP, local-only `status`, bare help groups/`help`/`completion`, redundant on `auth trust`, and unsupported by non-dialing commands; requires `config_write` policy). Other commands never mutate trusted-device config. |
 | `--token <tok>` | `RDC_TOKEN` | Login token (falls back to config / GUI) |
-| `--server <host:port>` | `RDC_SERVER` | Rendezvous server (default: rs-ny.rustdesk.com:21116) |
-| `--key <key>` | `RDC_KEY` | Licence key for self-hosted servers |
+| `--server <host:port\|url>` | `RDC_SERVER` | Rendezvous server: `host:port` or `ws://`/`wss://` URL (default: rs-ny.rustdesk.com:21116) |
+| `--key <key>` | `RDC_KEY` | Licence key for self-hosted servers, or Ed25519 public key for a WebSocket rendezvous server |
 | `--relay` | | Force relay, skip hole punching |
 | `--yes` | | Allow unsigned, unencrypted connections on a trusted network; not deletion/overwrite consent. For one direct-IP peer, see [`allow_insecure`](#insecure-direct-connections) |
 | `--json` | | JSON output for commands that implement it; see below |
@@ -368,8 +395,8 @@ Example `ls --json` output:
 `~/.config/rdcli/config.toml` (override with `$RDC_CONFIG`):
 
 ```toml
-server = ""               # empty = public rustdesk.com servers
-key = ""                  # self-hosted licence key
+server = ""               # empty = public rustdesk.com servers; host:port or ws(s):// URL
+key = ""                  # self-hosted licence key, or WebSocket server Ed25519 public key
 access_token = ""         # public-server login token (see `rdcli auth`)
 
 api_server = ""           # self-hosted Pro API base URL (address book)
@@ -416,7 +443,7 @@ Confirmed remote shell exit statuses are returned as-is, including 1 or 2. A she
 ## Limitations
 
 - Full video/audio streaming remains deferred. Screenshot capture and explicit text clipboard commands do not provide continuous screen sharing or clipboard synchronization.
-- Direct hole punching uses TCP. Some peers need relay fallback, which depends on relay availability, authentication, and network access. `--relay` forces a relay attempt, not a successful connection.
+- Direct hole punching uses TCP. Some peers need relay fallback, which depends on relay availability, authentication, and network access. `--relay` forces a relay attempt, not a successful connection. WebSocket rendezvous servers (`ws://`/`wss://`) are direct-only: no relay, no NAT probing, and targets must be reachable at the direct address returned by the server.
 - Terminal sessions require advertised terminal support and permission. No persistent attach/detach is implemented. Windows peers need an interactive Windows PowerShell terminal, not `cmd.exe`.
 - Local timeouts and disconnects do not guarantee remote process cancellation. `exec` and `sh --command-timeout` bound waiting for completion, not remote execution. See the [secure remote-execution playbook](REMOTE_EXECUTION.md).
 - Windows client downloads and `tunnel --once` remain unsupported.
@@ -449,5 +476,5 @@ The wire protocol details were ported from the AGPL-licensed RustDesk sources, s
 
 - **Framing**: variable-length little-endian header of 1–4 bytes; bottom 2 bits encode header length minus one, and the remaining bits encode payload length.
 - **Crypto**: NaCl `box` for key exchange, `secretbox` for streams with sequential nonces; Ed25519 server-signed identity blobs (signature-first layout, like sodiumoxide `sign::sign`).
-- **Rendezvous**: `PunchHoleRequest` over TCP, token-authenticated via hbbs `KeyExchange`. Direct connections and relay fallback depend on server and network conditions.
+- **Rendezvous**: `PunchHoleRequest` over TCP (framed, token-authenticated via hbbs `KeyExchange`) or over WebSocket (`ws://`/`wss://`, binary `RendezvousMessage` per WS message, TLS-protected, direct-only without relay or NAT probing). Direct connections and relay fallback depend on server and network conditions.
 - **Login**: password hashed `sha256(sha256(pw+salt)+challenge)`; supports the GUI's encrypted `00`-prefixed password blobs.

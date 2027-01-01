@@ -40,6 +40,9 @@ func testNATTypeContext(ctx context.Context, server string, timeout time.Duratio
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if serverIsWebSocket(server) {
+		return pb.NatType_UNKNOWN_NAT, nil
+	}
 	addr := normalizeServerAddr(server)
 	host, portStr, err := net.SplitHostPort(addr)
 	if err != nil {

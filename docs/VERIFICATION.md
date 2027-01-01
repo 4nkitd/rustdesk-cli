@@ -4,6 +4,15 @@ This runbook separates source inspection, local tests, release artifacts and rea
 
 An approved live connection attempt reached rendezvous, where the server reported the target offline/nonexistent. No peer operations ran. Real-peer feature verification remains `BLOCKED`; the private target identifier is deliberately omitted.
 
+## WebSocket rendezvous verification, 2027-01-02 (unreleased)
+
+- `PASS`: `go test ./internal/hbb -run 'TestWS|TestConnectViaWebSocket|TestQueryOnlineViaWebSocket|TestWebSocket' -count=1` and the full `go test ./internal/hbb -count=1` suite; unit/mock tests cover WebSocket framing, masking, fragmentation, control frames, handshake rejection, size limits, normalization, online states, direct-only relay refusal, and trusted-device/config/policy scope normalization.
+- `PASS`: local `wrangler dev` (Worker repo tests: 13 Node unit tests + `scripts/smoke.mjs`) and deployed Cloudflare Worker `wss://rustdesk-rendezvous.4nkitd.workers.dev` (`/healthz`, `/key`, live smoke).
+- `PASS`: `RDC_TEST_WS_SERVER=wss://rustdesk-rendezvous.4nkitd.workers.dev/ws/id RDC_TEST_WS_KEY=CuZ8ZQjB71VzBNDafztPQoyVdFDTHBazVFaa64hxPdM= go test ./internal/hbb -run TestConnectViaDeployedWebSocketRendezvous -v` — registers a local mock target through the deployed Worker, punches over WSS, verifies the Worker-signed peer identity, and completes a direct encrypted login/echo. Also passed against local `wrangler dev`.
+- `PASS`: no-`?addr` default direct-address path on the deployed Worker returned the observed client IP with `DIRECT_PORT=21118`.
+- `EVIDENCE`: opt-in benchmark `TestRendezvousLatencyComparison` (20 samples, 2027-01-02, macOS arm64, India network, Cloudflare colo `SIN`) compared Worker WSS vs public `rs-ny.rustdesk.com` WSS/TCP; raw timings in the Worker repo `benchmarks/rdcli-bench-sin-2027-01-02.txt`. Result: Worker was within ~3-8% of public WSS, ~1.5-1.7x slower on cold wall than public TCP, and is not a latency win; full direct Connect via Worker to a local mock peer measured 626.2 ms median vs 1.1 ms local TCP mock baseline.
+- `BLOCKED`/`LIMIT`: no live stock RustDesk peer over WebSocket was tested; the Worker is direct-only (no relay) and stock RustDesk WebSocket clients force relay. Single-vantage benchmark; no multi-region claim.
+
 ## Local integration evidence, 2026-10-20
 
 - `PASS`: `go test -race ./... -count=1 -timeout=120s` and `go vet ./...`, using Go 1.27.0 on macOS arm64 after the final file-operation fixes.

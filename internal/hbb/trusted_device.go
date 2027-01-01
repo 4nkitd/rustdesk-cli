@@ -200,6 +200,9 @@ func TrustedDeviceScope(server string, peerIdentityKey []byte) string {
 
 func normalizeTrustedDeviceServer(server string) string {
 	addr := normalizeRendezvous(server)
+	if serverIsWebSocket(addr) {
+		return addr
+	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return strings.ToLower(addr)

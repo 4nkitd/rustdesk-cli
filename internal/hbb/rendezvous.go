@@ -21,6 +21,9 @@ func normalizeServerAddr(server string) string {
 	if server == "" {
 		return DefaultRendezvousServer
 	}
+	if serverIsWebSocket(server) {
+		return normalizeWSServer(server)
+	}
 	if _, _, err := net.SplitHostPort(server); err != nil {
 		return net.JoinHostPort(server, "21116")
 	}
@@ -66,6 +69,21 @@ func writeRendezvousMessage(conn net.Conn, msg *pb.RendezvousMessage) error {
 // falls back to TCP on port-1 (current hbbs OnlineRequest listener). Returns
 // a per-id online map and the round-trip latency of the successful query.
 func QueryOnline(server string, peerIDs []string, timeout time.Duration) (map[string]bool, time.Duration, error) {
+	if serverIsWebSocket(server) {
+		ctx := context.Background()
+		cancel := func() {}
+		if timeout > 0 {
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+		} else {
+			ctx, cancel = context.WithCancel(ctx)
+		}
+		defer cancel()
+		result, latency, err := queryOnlineWS(ctx, server, peerIDs, timeout)
+		if err != nil && ctx.Err() != nil && timeout > 0 {
+			return nil, 0, ctx.Err()
+		}
+		return result, latency, err
+	}
 	return queryOnlineWithDial(server, peerIDs, timeout, defaultOnlineTCPDial)
 }
 

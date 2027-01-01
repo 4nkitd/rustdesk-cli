@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -23,7 +24,7 @@ func registerCommonFlags(cmd *cobra.Command) {
 	cmd.PersistentFlags().String("password-file", "", "read peer password from a regular file (a single trailing newline is removed)")
 	cmd.PersistentFlags().String("otp", "", "one-time code for peer 2FA (env: RDC_OTP; never saved)")
 	cmd.PersistentFlags().Bool("trust-device", false, "enroll this device for trusted-device login during a 2FA challenge (requires an encrypted, verified connection)")
-	cmd.PersistentFlags().String("server", "", "rendezvous server override (env: RDC_SERVER)")
+	cmd.PersistentFlags().String("server", "", "rendezvous server override: host:port or ws(s):// URL (env: RDC_SERVER)")
 	cmd.PersistentFlags().String("key", "", "licence key for self-hosted server (env: RDC_KEY)")
 	cmd.PersistentFlags().String("token", "", "login token (env: RDC_TOKEN)")
 	cmd.PersistentFlags().Bool("relay", false, "force relay connection")
@@ -341,9 +342,31 @@ func tokenServerScope(server string) string {
 	if server == "" {
 		server = hbb.DefaultRendezvousServer
 	}
-	host, port, err := net.SplitHostPort(server)
+	trimmed := strings.TrimSpace(server)
+	lower := strings.ToLower(trimmed)
+	var wsURL string
+	switch {
+	case strings.HasPrefix(lower, "ws://"):
+		wsURL = lower
+	case strings.HasPrefix(lower, "wss://"):
+		wsURL = lower
+	case strings.HasPrefix(lower, "http://"):
+		wsURL = "ws://" + lower[len("http://"):]
+	case strings.HasPrefix(lower, "https://"):
+		wsURL = "wss://" + lower[len("https://"):]
+	}
+	if wsURL != "" {
+		if u, err := url.Parse(wsURL); err == nil && u.Host != "" {
+			if u.Path == "" || u.Path == "/" {
+				u.Path = "/ws/id"
+			}
+			return u.String()
+		}
+		return wsURL
+	}
+	host, port, err := net.SplitHostPort(trimmed)
 	if err != nil {
-		host, port = server, "21116"
+		host, port = trimmed, "21116"
 	}
 	return net.JoinHostPort(strings.ToLower(host), port)
 }
