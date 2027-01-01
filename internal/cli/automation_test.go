@@ -111,6 +111,7 @@ func testNativePowerShell(t *testing.T, binary string) {
 		{"empty stdin", `[Console]::Write('length='+[Console]::In.ReadToEnd().Length)`, "length=0", shCommandOptions{HasStdin: true, Stdin: []byte{}}, 0},
 		{"failure", `throw 'failure'`, "failure", shCommandOptions{}, 1},
 		{"script", `[Console]::Write($args[0]);exit 9`, "a'b $文", shCommandOptions{Interpreter: "powershell", Args: []string{"a'b $文"}}, 9},
+		{"date-like text", `[Console]::Write($env:VALUE+'|'+$args[0])`, "2024-05-06T07:08:09|2024-05-06T07:08:09Z", shCommandOptions{Interpreter: "powershell", Env: []shEnvVar{{Key: "VALUE", Value: "2024-05-06T07:08:09"}}, Args: []string{"2024-05-06T07:08:09Z"}}, 0},
 		{"same PowerShell", `[Console]::Write([Diagnostics.Process]::GetCurrentProcess().MainModule.ModuleName)`, filepath.Base(binary), shCommandOptions{}, 0},
 		{"handled", `cmd.exe /c exit 7; if ($LASTEXITCODE -eq 7) { [Console]::Write('handled') }`, "handled", shCommandOptions{Interpreter: "powershell"}, 0},
 	} {
@@ -142,6 +143,9 @@ func testNativePowerShell(t *testing.T, binary string) {
 				t.Log("execution policy denied unsigned script")
 			} else if code != tc.code || !strings.Contains(out.String(), tc.want) {
 				t.Fatalf("code=%d output=%q", code, out.String())
+			}
+			if strings.Contains(out.String(), "\x1b") {
+				t.Fatalf("escape sequences in output: %q", out.String())
 			}
 			if leftovers, _ := filepath.Glob(filepath.Join(dir, "*.ps1")); len(leftovers) != 0 {
 				t.Fatal("script not cleaned up")

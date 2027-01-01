@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -31,16 +32,16 @@ $s.FileName=[Diagnostics.Process]::GetCurrentProcess().MainModule.FileName;
 $s.UseShellExecute=$false;$s.RedirectStandardOutput=$true;$s.RedirectStandardError=$true;$s.RedirectStandardInput=$true;
 $wd=Get-Item -LiteralPath . -Force;if($j.Options.HasDir){$wd=Get-Item -LiteralPath $j.Options.Dir -Force -ErrorAction Stop};
 if($wd -isnot [IO.DirectoryInfo]){throw 'directory'};$s.WorkingDirectory=$wd.FullName;
-foreach($pair in $j.Options.Env){$s.EnvironmentVariables[$pair.Key]=$pair.Value};
+foreach($pair in $j.Options.Env){$s.EnvironmentVariables[$pair.Key]=$pair.Value.Substring(1)};
 $body=$j.Command;
 if($j.Options.Interpreter -eq 'powershell'){
 $path=[IO.Path]::Combine([IO.Path]::GetTempPath(),[guid]::NewGuid().ToString('N')+'.ps1');
 $fs=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None);$file=$path;
 try{$bytes=[Text.Encoding]::UTF8.GetBytes(([char]0xfeff).ToString()+$body.TrimStart([char]0xfeff));$fs.Write($bytes,0,$bytes.Length)}finally{$fs.Dispose()};
 if([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -cne [Convert]::ToBase64String($bytes)){throw 'script'};
-$body='&';foreach($a in (@($file)+@($j.Options.Args))){if($null -ne $a){$body+=' ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('''+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($a))+''')))'}};
+$body='&';foreach($a in (@('='+$file)+@($j.Options.Args))){if($null -ne $a){$body+=' ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('''+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($a.Substring(1)))+''')))'}};
 };
-$source='$ErrorActionPreference=''Stop'';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);'+[Environment]::NewLine+$body+[Environment]::NewLine+'if (!$?) {if ($LASTEXITCODE) {exit $LASTEXITCODE};exit 1}';
+$source='$ErrorActionPreference=''Stop'';if($PSStyle){$PSStyle.OutputRendering=''PlainText''};[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);'+[Environment]::NewLine+$body+[Environment]::NewLine+'if (!$?) {if ($LASTEXITCODE) {exit $LASTEXITCODE};exit 1}';
 $s.Arguments='-NoLogo -NoProfile -NonInteractive -Command "'+($source -replace '(\\*)"','$1$1\"')+'"';
 if($s.Arguments.Length -gt 31000){throw 'command length'};
 $inputBytes=[Convert]::FromBase64String([string]$j.Options.Stdin);
@@ -74,6 +75,16 @@ func psRequest(cmd string, opts shCommandOptions, tag string) (string, string, e
 		if strings.EqualFold(e.Key, "PSExecutionPolicyPreference") {
 			return "", "", usageErrorf("cannot override execution policy")
 		}
+	}
+	// PowerShell 7 turns JSON strings that look like a date and time into dates.
+	// The prefix, which the runner strips, keeps them text.
+	opts.Env = slices.Clone(opts.Env)
+	for i := range opts.Env {
+		opts.Env[i].Value = "=" + opts.Env[i].Value
+	}
+	opts.Args = slices.Clone(opts.Args)
+	for i := range opts.Args {
+		opts.Args[i] = "=" + opts.Args[i]
 	}
 	data, err := json.Marshal(struct {
 		Command string
