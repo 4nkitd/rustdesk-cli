@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -33,6 +34,46 @@ func TestPowerShellFrames(t *testing.T) {
 		if sent.String() != "once" || out.String() != "こんにちは" || (err == nil) != (tc.code == 0) || tc.code > 0 && (!errors.As(err, &status) || status.Code != tc.code) {
 			t.Fatalf("%s: %v, %q, %q", tc.tail, err, sent.String(), out.String())
 		}
+	}
+}
+
+// pwshTerminal has the line limits of a Windows 10 console: 1022 characters at
+// the prompt of PowerShell 7, 254 for [Console]::ReadLine in Windows PowerShell.
+type pwshTerminal struct {
+	reply  bytes.Buffer
+	tag    string
+	runner string
+}
+
+func (p *pwshTerminal) Write(b []byte) (int, error) {
+	lines := strings.Split(strings.TrimSuffix(string(b), "\r"), "\r")
+	for i, line := range lines {
+		if len(line) > 254 && (i > 0 || p.runner != "") || len(line) > 1022 {
+			return 0, errors.New("console line cut")
+		}
+	}
+	switch {
+	case p.tag == "":
+		p.tag = regexp.MustCompile(`rd[0-9a-f]{24}:`).FindString(lines[0])
+		p.reply.WriteString(p.tag + "boot!\r\n")
+	case p.runner == "":
+		p.runner = strings.Join(lines[1:], "")
+		p.reply.WriteString(p.tag + "ready!\r\n" + p.tag + "exit:0:3!\r\n")
+	}
+	return len(b), nil
+}
+
+func (p *pwshTerminal) Read(b []byte) (int, error) { return p.reply.Read(b) }
+
+func TestPowerShellRunnerFitsConsoleLines(t *testing.T) {
+	terminal := &pwshTerminal{}
+	err := executePowerShell(terminal, io.Discard, strings.Repeat("x", 14000), shCommandOptions{})
+	var status *CommandExitError
+	if !errors.As(err, &status) || status.Code != 3 {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(terminal.runner, "& { $tag='"+terminal.tag) || !strings.HasSuffix(terminal.runner, "}") {
+		t.Fatalf("runner arrived damaged: %.80q", terminal.runner)
 	}
 }
 
@@ -80,9 +121,10 @@ func testNativePowerShell(t *testing.T, binary string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			child := exec.CommandContext(ctx, binary, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", runner)
+			loader, input, _ := strings.Cut(psLoader(runner)+payload, "\r")
+			child := exec.CommandContext(ctx, binary, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", loader)
 			child.Env = append(os.Environ(), "TEMP="+dir, "TMP="+dir)
-			child.Stdin = strings.NewReader(strings.ReplaceAll(payload, "\r", "\r\n"))
+			child.Stdin = strings.NewReader(strings.ReplaceAll(input, "\r", "\r\n"))
 			wire, err := child.CombinedOutput()
 			if err != nil {
 				t.Fatalf("runner %v: %s", err, wire)

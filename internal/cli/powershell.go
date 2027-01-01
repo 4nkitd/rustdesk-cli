@@ -83,14 +83,28 @@ func psRequest(cmd string, opts shCommandOptions, tag string) (string, string, e
 		return "", "", err
 	}
 	encoded := base64.StdEncoding.EncodeToString(data)
-	var payload strings.Builder
-	for i := 0; i < len(encoded); i += 512 {
-		payload.WriteString(encoded[i:min(i+512, len(encoded))])
-		payload.WriteByte('\r')
-	}
 	prefix := fmt.Sprintf("$tag='%s';$length=%d;$digest='%X';", tag, len(encoded), sha256.Sum256(data))
 	runner := strings.Replace(strings.ReplaceAll(psRunner, "\n", " "), "& {", "& { "+prefix, 1)
-	return runner, payload.String(), nil
+	return runner, consoleLines(encoded), nil
+}
+
+// consoleLines splits text for [Console]::ReadLine. A Windows 10 console cuts a
+// line at the size of the reader's buffer: 256 characters including the line
+// break in Windows PowerShell.
+func consoleLines(text string) string {
+	const width = 240
+	var lines strings.Builder
+	for i := 0; i < len(text); i += width {
+		lines.WriteString(text[i:min(i+width, len(text))])
+		lines.WriteByte('\r')
+	}
+	return lines.String()
+}
+
+// psLoader sends the runner in several lines. It is too long for the prompt of
+// PowerShell 7, whose buffer has 1024 characters.
+func psLoader(runner string) string {
+	return fmt.Sprintf("$r='';while($r.Length -lt %d -and $null -ne ($l=[Console]::ReadLine())){$r+=$l};& ([scriptblock]::Create($r))\r", len(runner)) + consoleLines(runner)
 }
 
 var cursorMove = regexp.MustCompile(`\x1b\[[0-9;]*H`)
@@ -114,7 +128,7 @@ func executePowerShell(ts io.ReadWriter, out io.Writer, command string, opts shC
 	} else if n != len(bootstrap) {
 		return io.ErrShortWrite
 	}
-	return readPowerShell(ts, out, tag, runner+"\r", payload)
+	return readPowerShell(ts, out, tag, psLoader(runner), payload)
 }
 
 func readPowerShell(ts io.ReadWriter, out io.Writer, tag, runner, payload string) error {
