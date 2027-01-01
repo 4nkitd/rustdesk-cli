@@ -1,5 +1,7 @@
 # rdcli — headless RustDesk client CLI (Go)
 
+> Historical initial design spec. Current behavior, commands, and limits are documented in [README.md](README.md), [docs/USAGE.md](docs/USAGE.md), [SKILL.md](SKILL.md), [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md), and [docs/VERIFICATION.md](docs/VERIFICATION.md); where this file differs (for example tunnel multiplexing, explicit `cp` direction, or authentication), those documents govern.
+
 A Go CLI that speaks the RustDesk wire protocol directly (no GUI, no official binary required). It connects to a RustDesk rendezvous/relay server (public `rustdesk.com` by default, or self-hosted hbbs/hbbr, or direct IP), authenticates to a peer, and provides TCP tunneling, file transfer, and remote terminal — all headless, with output designed for both humans and AI agents.
 
 Repo root: this directory (`/Users/ankityadav/agent/localhost/rustdesk-cli`). Module name: `rdcli`. Binary name: `rdcli`. Pure Go, no cgo.

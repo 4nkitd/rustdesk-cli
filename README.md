@@ -56,7 +56,7 @@ Refs match an exact configured ID, a case-insensitive name substring, or a tag; 
 | `status`, `info`, `doctor`, `bench`, `ping` | health snapshot, live probes, latency benchmark, rendezvous online check |
 | `devices`, `tag` | address book and local tags |
 | `screenshot`, `clipboard` | explicit one-shot screen capture and text clipboard get/set |
-| `connect`, `disconnect`, `auth`, `config`, `import-gui` | credentials, config inspection, desktop-app import |
+| `connect`, `disconnect`, `auth status/trust/forget`, `config`, `import-gui` | credentials, trusted-device enrollment/forget, config inspection, desktop-app import |
 
 Common flags: `-c/--connect <ref>`, `--json`, `--timeout`, `--policy`, `--audit-log`, `--server`, `--key`, `--relay`, `--yes`, `--otp`, `--trust-device`, `--password-stdin`, `--password-file`. Full reference: [docs/USAGE.md](docs/USAGE.md); every command documents its flags under `--help`.
 
@@ -88,8 +88,8 @@ Interactive `sh`: type `exit`, or press `Ctrl+Q` to disconnect locally even when
 
 - `--yes` and per-peer `allow_insecure = true` accept unsigned, unencrypted direct connections. They are never deletion/overwrite consent, never apply to `session open`, and policy `allow_insecure` defaults to `false`. Set `allow_insecure` only over a tunnel you trust; see [details](docs/USAGE.md#insecure-direct-connections).
 - Allowlist-changing or destroying actions need their own consent: `rm --confirm-delete` or `--force`, `rename --overwrite`, `cp -d up --overwrite`.
-- Keep secrets out of argv and shell history: use `--password-stdin`, `--password-file`, `auth set --stdin`, or `RDC_*` environment variables. `rdcli` never prints passwords, tokens, OTPs, or config contents. Trusted-device v2 tokens are stored encrypted with the local machine UUID, so the config is not portable between machines.
-- Trusted-device v2 enrollment needs a fresh `--otp` (plus `--trust-device` on normal commands, or `rdcli auth trust <ref>`) on an authenticated encrypted connection with a verified peer identity; direct-IP and unsecured connections never send trusted-device tokens or support flags, and `--trust-device` is rejected there, on local-only `status`, and on non-dialing commands. `rdcli auth trust <ref>` enrolls/re-enrolls explicitly (requires `config_write` policy), `rdcli auth forget <ref>` clears only the local copy (the peer-side grant remains until revoked or settings change), and `auth logout`/`disconnect` keep trusted-device credentials. A rejected stored token is cleared only by explicit `--trust-device` or `auth forget`; other commands leave config untouched and hint to re-enroll/forget. Config saves normalize known fields (comments/unknown keys are dropped) and are not locked across processes.
+- Keep secrets out of argv and shell history: use `--password-stdin`, `--password-file`, `auth set --stdin`, or `RDC_*` environment variables (prefer `RDC_OTP` over `--otp`). `rdcli` never prints passwords, tokens, OTPs, trusted-device token/scope values, or config contents. Trusted-device v2 tokens are stored encrypted with the local machine UUID, so the config is not portable between machines.
+- Trusted-device v2 enrollment needs a fresh `--otp`/`RDC_OTP` (plus `--trust-device` on normal commands, or `rdcli auth trust <ref>`) on an authenticated encrypted connection with a verified peer identity; direct-IP and unsecured connections never send trusted-device tokens or support flags, and `--trust-device` is rejected there, on local-only `status`, and on non-dialing commands. `rdcli auth trust <ref>` enrolls/re-enrolls explicitly (requires `config_write` policy), `rdcli auth forget <ref>` clears only the local copy (the peer-side grant remains until revoked or settings change), and `auth logout`/`disconnect` keep trusted-device credentials. A rejected stored token is cleared only by explicit `--trust-device` or `auth forget`; without that explicit opt-in, read-only commands (including `status`, `info`, `doctor`, and `bench`) leave config untouched and hint to re-enroll/forget while OTP fallback still works. Config saves normalize known fields (comments/unknown keys are dropped) and are not locked across processes; tokens/scope/encrypted blobs are redacted from errors, diagnostics/debug output, and audit records.
 - Use `--policy` / `RDC_POLICY` and `--audit-log` / `RDC_AUDIT_LOG` for constrained runs; violations fail before dialing or mutating. See [docs/REMOTE_EXECUTION.md](docs/REMOTE_EXECUTION.md).
 - Never retry an operation whose `sh`/`exec` completion is `unknown`; a local timeout or disconnect does not cancel remote work.
 
@@ -105,9 +105,9 @@ access_token = ""           # login token (see `rdcli auth`)
 [peers."1234567890"]
 password = "your-password"
 name = "home-pc"
-# optional, written by `rdcli auth trust`: encrypted v2 token + server/identity scope
+# optional, written by `rdcli auth trust`: encrypted with local machine UUID (not portable)
 # trusted_device_token = "00..."
-# trusted_device_scope = "v2|rs-ny.rustdesk.com:21116|<sha256>"
+# trusted_device_scope = "v2|rs-ny.rustdesk.com:21116|<sha256(peer identity key)>"
 
 [peers."192.0.2.10"]
 name = "home-vpn"
@@ -121,7 +121,7 @@ allow_insecure = true       # direct-IP peers only; default false
 
 ## Output and exit codes
 
-`--json` emits `version: 1` objects on stdout for most commands (`version --json`, `ls`, `cp`, `status`, `bench`, `info`/`doctor`, `exec`, `sh`, `session`, `job`, `devices`, …). Interactive `sh` and `tunnel --once` are byte streams. Human errors and progress go to stderr.
+`--json` emits `version: 1` objects on stdout for most commands (`version --json`, `ls`, `cp`, `status`, `bench`, `info`/`doctor`, `exec`, `sh`, `session`, `job`, `devices`, …). `status` peer objects include `trusted_device_saved`; `auth status` uses schema version 3 with a `trusted_devices` count and no tokens/scopes; `auth trust`/`auth forget --json` emit `{action,peer_id,trusted_device_saved}`. Interactive `sh` and `tunnel --once` are byte streams. Human errors and progress go to stderr.
 
 Exit codes: `0` success, `1` runtime/auth/network/policy error, `2` usage error. Confirmed remote shell exit statuses are returned as-is (including `1` and `2`), so distinguish them with `--json` and the `completion`/`exit_code` fields. Details: [docs/USAGE.md](docs/USAGE.md#json-output).
 
@@ -132,6 +132,7 @@ Exit codes: `0` success, `1` runtime/auth/network/policy error, `2` usage error.
 - Terminal sessions need advertised terminal support and permission. Persistent attach/detach is not implemented. Windows peers need an interactive Windows PowerShell terminal, not `cmd.exe`.
 - Local timeouts and disconnects do not guarantee remote process cancellation. Transfer resume is unavailable.
 - Windows clients refuse downloads and `tunnel --once`.
+- Listener `tunnel` multiplexing requires RustDesk 1.5.0+ and one fixed `rhost:rport` per `-L` mapping; older peers latch to a legacy raw tunnel per accept, `--once` is always legacy, channels have no TCP half-close, and mux behavior is mock-tested only (no live peer multiplex run claimed). Trusted-device v2 requires RustDesk 1.5.1+ with permanent-password login, 2FA, and trusted devices enabled; legacy `hwid` enrollment/migration is not implemented.
 - The public RustDesk server requires a login token, same as the official client. Not affiliated with RustDesk.
 
 Full list and rationale: [docs/USAGE.md](docs/USAGE.md#limitations) and [ROADMAP.md](ROADMAP.md).

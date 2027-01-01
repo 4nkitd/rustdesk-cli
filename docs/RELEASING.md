@@ -65,7 +65,9 @@ Windows binaries are native builds on `windows-2025` (amd64) and
 `windows-11-arm` (arm64), smoke-tested with `version` and `--help`. CLI tests also
 exercise Windows PowerShell locally. `tunnel --once` and downloads (which fail closed where ownership
 checks are unavailable) remain explicitly unsupported there; `tunnel` listener
-mode is compiled but should be verified against an approved peer before use.
+mode (including port-forward multiplexing) is compiled but should be verified
+against an approved peer before use. Trusted-device v2 and mux behavior have
+mock/CLI coverage only; no live-peer run is implied by a release build.
 
 ## Publish a release
 

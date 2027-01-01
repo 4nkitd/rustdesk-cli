@@ -1,5 +1,7 @@
 # WORKER_REPORT.md — rdcli build report
 
+> Historical initial build report. Current behavior, tests, and limits are documented in [README.md](README.md), [docs/USAGE.md](docs/USAGE.md), [SKILL.md](SKILL.md), and [docs/VERIFICATION.md](docs/VERIFICATION.md); this report is not a current feature or verification reference.
+
 Built: `rdcli` — a headless RustDesk client CLI in pure Go (no cgo), speaking the
 RustDesk wire protocol directly. Module `rdcli`, binary `rdcli`.
 

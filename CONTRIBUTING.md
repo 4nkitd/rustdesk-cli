@@ -46,7 +46,8 @@ rdcli ports wire details from the AGPL-licensed RustDesk sources. When touching 
 Follow [SECURITY.md](SECURITY.md). In particular:
 
 - Reject invalid signatures, malformed or mismatched identities, and missing messages in signed handshakes. Test that insecure opt-in cannot bypass these failures. Test unsigned connections separately, with and without explicit insecure consent.
-- Keep tokens, passwords, OTPs, and credential payloads out of logs and errors. Use sentinel secrets to test stdout, stderr, JSON, debug output, and remote error handling.
+- Keep tokens, passwords, OTPs, trusted-device tokens/scopes/encrypted blobs, and credential payloads out of logs, audit records, diagnostics, and errors. Use sentinel secrets to test stdout, stderr, JSON, debug output, and remote error handling.
+- Keep read-only commands from mutating stored credentials unless an explicit opt-in flag is passed; test rejection/redaction paths for trusted-device v2 and mock mux fixtures without claiming live-peer support.
 - Contain downloads within the selected destination. Test traversal, Windows-style paths, symlink escapes, name collisions, invalid transfer IDs and indexes, oversized data, and interrupted transfers. Publish files only after validated completion.
 - Keep screen capture and clipboard access opt-in. Test that ordinary connection, file, shell, and tunnel operations do not trigger either.
 - Require dedicated destructive consent scoped to the target and action. Test refusal without it; insecure connection consent and generic `--yes` are insufficient.

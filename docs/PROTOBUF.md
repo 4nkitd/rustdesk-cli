@@ -9,9 +9,11 @@ The schemas were refreshed from RustDesk **1.5.5**:
 - `rendezvous.proto`: [hbb_common `protos/rendezvous.proto`](https://github.com/rustdesk/hbb_common/blob/4aa4ed26519b15ede45ca3fa5b955c687b4cd3ae/protos/rendezvous.proto), the submodule revision pinned by RustDesk 1.5.5
 
 Only `option go_package` was added; field numbers and messages are otherwise
-unchanged. See the sources in [COMPATIBILITY.md](COMPATIBILITY.md). Review
-schema upgrades separately from regeneration. Do not fetch a moving branch
-during a build.
+unchanged. See the sources and version gates in [COMPATIBILITY.md](COMPATIBILITY.md),
+including which 1.5.x fields the current client populates (trusted-device v2
+and port-forward mux; KX v1, OSLogin, and `skip_unreadable` remain unused).
+Review schema upgrades separately from regeneration. Do not fetch a moving
+branch during a build.
 
 ## Regeneration
 
