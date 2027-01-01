@@ -27,7 +27,7 @@ $raw=[Convert]::FromBase64String($data.ToString());
 if([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($raw)).Replace('-','') -ne $digest){throw 'checksum'};
 $j=ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($raw));
 $p=[Diagnostics.Process]::new();$s=$p.StartInfo;
-$s.FileName=[IO.Path]::Combine($PSHOME,'powershell.exe');
+$s.FileName=[Diagnostics.Process]::GetCurrentProcess().MainModule.FileName;
 $s.UseShellExecute=$false;$s.RedirectStandardOutput=$true;$s.RedirectStandardError=$true;$s.RedirectStandardInput=$true;
 $wd=Get-Item -LiteralPath . -Force;if($j.Options.HasDir){$wd=Get-Item -LiteralPath $j.Options.Dir -Force -ErrorAction Stop};
 if($wd -isnot [IO.DirectoryInfo]){throw 'directory'};$s.WorkingDirectory=$wd.FullName;

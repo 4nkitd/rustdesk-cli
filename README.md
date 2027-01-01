@@ -86,7 +86,7 @@ From this vantage the Worker is **not latency-better**: it is roughly tied with 
 | Command | Purpose |
 |---|---|
 | `ls`, `cp`, `mkdir`, `rm`, `rename` | list and transfer/mutate files (`cp -d up\|down`, explicit overwrite/delete consent) |
-| `sh` | interactive shell or one-shot command (POSIX sh / Windows PowerShell); `Ctrl+Q` disconnects locally |
+| `sh` | interactive shell or one-shot command (POSIX sh / PowerShell); `Ctrl+Q` disconnects locally |
 | `exec` | fleet one-shot command across `--target` / `--tag` peers with per-host JSON results |
 | `session`, `job` | long-lived local owner process holding one terminal connection and tracked jobs |
 | `tunnel` | Multiplexed TCP port forwarding (`-L`; automatic raw fallback for older peers), or `--once` stdin/stdout pipe for SSH `ProxyCommand` |
@@ -103,7 +103,7 @@ rdcli -c linux-box sh --json -- 'uname -a'
 rdcli -c windows-box sh --script ./report.ps1 --interpreter powershell
 rdcli -c linux-box sh --stdin --cd /srv/app --env MODE=readonly 'wc -c' < local.txt
 
-# fleet execution (Linux/macOS sh, Windows PowerShell; select matching peers)
+# fleet execution (Linux/macOS sh, PowerShell on Windows; select matching peers)
 rdcli exec --tag prod --online --parallel 4 --json -- df -h /
 
 # copy with explicit direction and verification
@@ -166,7 +166,7 @@ Exit codes: `0` success, `1` runtime/auth/network/policy error, `2` usage error.
 
 - No video/audio streaming; screenshot and clipboard are explicit one-off operations, not continuous capture or sync.
 - Direct hole punching uses TCP; some peers need a relay. `--relay` forces a relay attempt, not a successful connection. WebSocket rendezvous servers (`ws://`/`wss://`) are direct-only: no relay, no NAT probing, and the target must be reachable at the direct address returned by the server.
-- Terminal sessions need advertised terminal support and permission. Persistent attach/detach is not implemented. Windows peers need an interactive Windows PowerShell terminal, not `cmd.exe`.
+- Terminal sessions need advertised terminal support and permission. Persistent attach/detach is not implemented. Windows peers need an interactive PowerShell terminal, not `cmd.exe`.
 - Local timeouts and disconnects do not guarantee remote process cancellation. Transfer resume is unavailable.
 - Windows clients refuse downloads and `tunnel --once`.
 - Listener `tunnel` multiplexing requires RustDesk 1.5.0+ and one fixed `rhost:rport` per `-L` mapping; older peers latch to a legacy raw tunnel per accept, `--once` is always legacy, channels have no TCP half-close, flow-control updates derive their threshold from the effective advertised window (half, bounded by the standard 128 KiB), and client keepalives follow inbound inactivity so one-way uploads stay alive. Mux behavior is mock-tested only (no live peer multiplex run claimed). Trusted-device v2 requires RustDesk 1.5.1+ with permanent-password login, 2FA, and trusted devices enabled; legacy `hwid` enrollment/migration is not implemented.

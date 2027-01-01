@@ -40,7 +40,21 @@ func TestNativeWindowsPowerShell(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("requires Windows PowerShell")
 	}
-	binary := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	t.Run("Windows PowerShell", func(t *testing.T) {
+		t.Parallel()
+		testNativePowerShell(t, filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"))
+	})
+	t.Run("PowerShell 7", func(t *testing.T) {
+		t.Parallel()
+		binary, err := exec.LookPath("pwsh.exe")
+		if err != nil {
+			t.Skip("pwsh.exe not installed")
+		}
+		testNativePowerShell(t, binary)
+	})
+}
+
+func testNativePowerShell(t *testing.T, binary string) {
 	dir := t.TempDir()
 	wd := filepath.Join(dir, "space 文")
 	if err := os.Mkdir(wd, 0700); err != nil {
@@ -56,6 +70,7 @@ func TestNativeWindowsPowerShell(t *testing.T) {
 		{"empty stdin", `[Console]::Write('length='+[Console]::In.ReadToEnd().Length)`, "length=0", shCommandOptions{HasStdin: true, Stdin: []byte{}}, 0},
 		{"failure", `throw 'failure'`, "failure", shCommandOptions{}, 1},
 		{"script", `[Console]::Write($args[0]);exit 9`, "a'b $文", shCommandOptions{Interpreter: "powershell", Args: []string{"a'b $文"}}, 9},
+		{"same PowerShell", `[Console]::Write([Diagnostics.Process]::GetCurrentProcess().MainModule.ModuleName)`, filepath.Base(binary), shCommandOptions{}, 0},
 		{"handled", `cmd.exe /c exit 7; if ($LASTEXITCODE -eq 7) { [Console]::Write('handled') }`, "handled", shCommandOptions{Interpreter: "powershell"}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
