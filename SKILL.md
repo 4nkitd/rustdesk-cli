@@ -219,7 +219,8 @@ Follow the repository's rules: report what was actually run, distinguish install
 
 ## Read more
 
-- [README.md](README.md) — commands, flags, config, JSON, exit codes, limitations.
+- [README.md](README.md) — short human overview: install, quick start, safety notes, config.
+- [docs/USAGE.md](docs/USAGE.md) — full command reference, flags, config, JSON, exit codes, limitations, FAQ.
 - [SECURITY.md](SECURITY.md) — security boundaries and disclosure.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — checks, style, and verification expectations.
 - [docs/REMOTE_EXECUTION.md](docs/REMOTE_EXECUTION.md) — policy, audit, hardened `sh`, SSH `ProxyCommand`, staged uploads, fleet runs.
