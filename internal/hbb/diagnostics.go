@@ -43,7 +43,7 @@ type Diagnostics struct {
 func unknownDiagnostics() Diagnostics {
 	return Diagnostics{
 		Version: 1, Stage: "connect", Transport: "unknown",
-		Capabilities: map[string]string{"privacy_mode": "unknown", "terminal": "unknown"},
+		Capabilities: map[string]string{"privacy_mode": "unknown", "terminal": "unknown", "port_forward_mux": "unknown"},
 		Permissions: map[string]*bool{
 			"keyboard": nil, "clipboard": nil, "audio": nil, "file": nil,
 			"restart": nil, "recording": nil, "block_input": nil,
@@ -264,7 +264,11 @@ func (c *Conn) diagnosticLogin(result *Diagnostics, opts DialOpts) error {
 				Hostname: diagnosticTextExtra(pi.GetHostname(), opts, issuedToken),
 			}
 			if f := pi.GetFeatures(); f != nil {
-				for name, advertised := range map[string]bool{"privacy_mode": f.GetPrivacyMode(), "terminal": f.GetTerminal()} {
+				for name, advertised := range map[string]bool{
+					"privacy_mode":     f.GetPrivacyMode(),
+					"terminal":         f.GetTerminal(),
+					"port_forward_mux": f.GetPortForwardMux(),
+				} {
 					result.Capabilities[name] = "not_advertised"
 					if advertised {
 						result.Capabilities[name] = "advertised"
@@ -279,7 +283,7 @@ func (c *Conn) diagnosticLogin(result *Diagnostics, opts DialOpts) error {
 		case *pb.Message_Auth_2Fa:
 			return &DiagnosticError{"authenticate", "unexpected_response", "peer sent an unexpected two-factor authentication message"}
 		case *pb.Message_Misc:
-			if u.Misc.GetCloseReason() != "" {
+			if _, ok := u.Misc.GetUnion().(*pb.Misc_CloseReason); ok {
 				return &DiagnosticError{"authenticate", "peer_closed", "peer closed the authentication exchange"}
 			}
 		}

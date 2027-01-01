@@ -398,3 +398,75 @@ func TestDiagnosticProbeLoginResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestDiagnosticProbeCapabilitiesPortForwardMux(t *testing.T) {
+	t.Setenv("RDC_DEBUG", "")
+	for _, advertised := range []bool{false, true} {
+		name := "not_advertised"
+		if advertised {
+			name = "advertised"
+		}
+		t.Run(name, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer server.Close()
+			go func() {
+				defer server.Close()
+				sc := NewSecureConn(server)
+				if err := diagnosticTestSend(sc, &pb.Message{Union: &pb.Message_Hash{Hash: &pb.Hash{Challenge: "challenge", Salt: "salt"}}}); err != nil {
+					return
+				}
+				if _, err := sc.ReadMessage(); err != nil {
+					return
+				}
+				features := &pb.Features{Terminal: true, PrivacyMode: true, PortForwardMux: advertised}
+				_ = diagnosticTestSend(sc, &pb.Message{Union: &pb.Message_LoginResponse{LoginResponse: &pb.LoginResponse{
+					Union: &pb.LoginResponse_PeerInfo{PeerInfo: &pb.PeerInfo{Version: "1.5.5", Platform: "Linux", Hostname: "host", Features: features}},
+				}}})
+			}()
+			result := probeWithConnector(DialOpts{Timeout: time.Second}, func(DialOpts) (*Conn, error) {
+				return &Conn{sc: NewSecureConn(client), peerID: "123456789"}, nil
+			})
+			if !result.OK {
+				t.Fatalf("probe failed: %+v", result)
+			}
+			want := "not_advertised"
+			if advertised {
+				want = "advertised"
+			}
+			if result.Capabilities["port_forward_mux"] != want {
+				t.Fatalf("port_forward_mux capability = %q, want %q (all=%v)", result.Capabilities["port_forward_mux"], want, result.Capabilities)
+			}
+			if result.Capabilities["terminal"] != "advertised" || result.Capabilities["privacy_mode"] != "advertised" {
+				t.Fatalf("other capabilities changed: %v", result.Capabilities)
+			}
+		})
+	}
+}
+
+func TestDiagnosticProbeEmptyCloseReasonIsPeerClosed(t *testing.T) {
+	t.Setenv("RDC_DEBUG", "")
+	client, server := net.Pipe()
+	release := make(chan struct{})
+	defer func() {
+		close(release)
+		server.Close()
+	}()
+	go func() {
+		defer server.Close()
+		sc := NewSecureConn(server)
+		_ = diagnosticTestSend(sc, &pb.Message{Union: &pb.Message_Misc{Misc: &pb.Misc{
+			Union: &pb.Misc_CloseReason{CloseReason: ""},
+		}}})
+		<-release
+	}()
+	start := time.Now()
+	result := probeWithConnector(DialOpts{Timeout: time.Second, Yes: true}, func(DialOpts) (*Conn, error) {
+		return &Conn{sc: NewSecureConn(client), peerID: "123456789", direct: true}, nil
+	})
+	if result.OK || result.Error == nil || result.Error.Stage != "authenticate" || result.Error.Code != "peer_closed" {
+		t.Fatalf("empty CloseReason result = %+v, want authenticate peer_closed", result)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("empty CloseReason took %v, want fast peer_closed", elapsed)
+	}
+}

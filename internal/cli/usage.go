@@ -27,6 +27,9 @@ func configureUsageErrors(cmd *cobra.Command) {
 	if !cmd.Runnable() {
 		cmd.Args = cobra.NoArgs
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+			if err := rejectTrustDeviceFlag(cmd); err != nil {
+				return err
+			}
 			return cmd.Help()
 		}
 	}

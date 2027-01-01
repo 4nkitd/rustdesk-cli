@@ -43,17 +43,17 @@ func newAuthCmd() *cobra.Command {
 	}
 	setCmd.Flags().Bool("stdin", false, "read token from standard input (a single trailing newline is removed)")
 	trustCmd := &cobra.Command{
-		Use:   "trust <ref>",
+		Use:   "trust [<ref>]",
 		Short: "enroll this device as a trusted device for a peer",
 		Long:  authTrustHelp,
-		Args:  exactArgs(1, "usage: rdcli auth trust <id|name|tag>"),
+		Args:  maxNArgs(1, "usage: rdcli auth trust <id|name|tag>"),
 		RunE:  runAuthTrust,
 	}
 	forgetCmd := &cobra.Command{
-		Use:   "forget <ref>",
+		Use:   "forget [<ref>]",
 		Short: "forget a locally saved trusted-device credential",
 		Long:  authForgetHelp,
-		Args:  exactArgs(1, "usage: rdcli auth forget <id|name|tag>"),
+		Args:  maxNArgs(1, "usage: rdcli auth forget <id|name|tag>"),
 		RunE:  runAuthForget,
 	}
 	cmd.AddCommand(statusCmd, importCmd, logoutCmd, setCmd, trustCmd, forgetCmd)
@@ -62,25 +62,31 @@ func newAuthCmd() *cobra.Command {
 
 const authTrustHelp = `Enroll this device as a trusted device for a peer.
 
-Requires a peer running RustDesk 1.5.1+ with permanent-password primary
+Use the positional reference or the global -c/--connect <ref> flag (exactly one
+target). Requires a peer running RustDesk 1.5.1+ with permanent-password primary
 authentication, two-factor authentication (2FA), and trusted devices enabled.
 Requires a fresh OTP (--otp or RDC_OTP) and an authenticated encrypted
 connection with a verified peer identity; direct-IP connections are rejected.
 Requests a new or replacement credential from the host and stores it encrypted
 locally for the normalized server and verified peer identity. Requires policy
-config_write permission and enforces target policy before dialing.
+config_write permission and enforces target policy before dialing. The login
+uses the default diagnostic session, which may briefly activate desktop capture
+on the peer (same as doctor and bench).
 
---json emits a version 1 object with peer_id and trusted_device_saved; it never
-includes the token, encrypted blob, or scope.`
+--trust-device is redundant and rejected here. --json emits a version 1 object
+with peer_id and trusted_device_saved; it never includes the token, encrypted
+blob, or scope.`
 
 const authForgetHelp = `Forget the locally saved trusted-device credential for a peer.
 
-Clears only this machine's encrypted credential and does not contact the peer
-or revoke the peer-side trusted-device grant, which remains until revoked on the
-peer or trusted-device settings change. Requires policy config_write permission
-and enforces target policy.
+Use the positional reference or the global -c/--connect <ref> flag (exactly one
+target). Clears only this machine's encrypted credential (and any stray scope
+value) and does not contact the peer or revoke the peer-side trusted-device
+grant, which remains until revoked on the peer or trusted-device settings
+change. Requires policy config_write permission and enforces target policy.
 
---json emits a version 1 object with peer_id and trusted_device_saved (false).`
+--trust-device is not valid here. --json emits a version 1 object with peer_id
+and trusted_device_saved (false).`
 
 type authTrustedDeviceJSON struct {
 	Version            int    `json:"version"`
@@ -100,6 +106,23 @@ func writeAuthTrustedDeviceResult(cmd *cobra.Command, action, peerID string, sav
 	}
 	if _, err := fmt.Fprint(cmd.OutOrStdout(), plain); err != nil {
 		return fmt.Errorf("auth %s: %w", action, err)
+	}
+	return nil
+}
+
+func validateAuthPeerTargetArgs(cmd *cobra.Command, args []string, usage string) error {
+	connectRef, _ := cmd.Flags().GetString("connect")
+	if len(args) > 1 {
+		return usageErrorf("%s", usage)
+	}
+	if connectRef != "" {
+		if len(args) != 0 {
+			return usageErrorf("%s", usage)
+		}
+		return nil
+	}
+	if len(args) != 1 {
+		return usageErrorf("%s", usage)
 	}
 	return nil
 }
@@ -178,8 +201,11 @@ func runAuthTrust(cmd *cobra.Command, args []string) (err error) {
 		err = finishAudit(cmd, started, AuditEvent{Action: "auth_trust", PeerID: peerID, Server: getServerFlag(cmd)}, err)
 	}()
 	defer func() { err = emitJSONError(cmd, err) }()
-	if len(args) != 1 {
-		return usageErrorf("usage: rdcli auth trust <id|name|tag>")
+	if err := validateAuthPeerTargetArgs(cmd, args, "usage: rdcli auth trust <id|name|tag>"); err != nil {
+		return err
+	}
+	if isTrustDeviceFlag(cmd) {
+		return usageErrorf("--trust-device is redundant with rdcli auth trust; it always requests trusted-device enrollment")
 	}
 	if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
 		return err
@@ -244,8 +270,8 @@ func runAuthForget(cmd *cobra.Command, args []string) (err error) {
 		err = finishAudit(cmd, started, AuditEvent{Action: "auth_forget", PeerID: peerID, Server: getServerFlag(cmd)}, err)
 	}()
 	defer func() { err = emitJSONError(cmd, err) }()
-	if len(args) != 1 {
-		return usageErrorf("usage: rdcli auth forget <id|name|tag>")
+	if err := validateAuthPeerTargetArgs(cmd, args, "usage: rdcli auth forget <id|name|tag>"); err != nil {
+		return err
 	}
 	if err := rejectTrustDeviceFlag(cmd); err != nil {
 		return err
@@ -257,18 +283,22 @@ func runAuthForget(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return errors.New("auth: could not load config")
 	}
-	id, _, err := ResolveRef(cfg, args[0])
+	id, _, remaining, err := resolveTarget(cmd, args)
 	if err != nil {
 		return err
 	}
 	peerID = id
+	if len(remaining) != 0 {
+		return usageErrorf("usage: rdcli auth forget <id|name|tag>")
+	}
 	if err := enforcePolicyTarget(cmd, cfg, id, getServerFlag(cmd)); err != nil {
 		return err
 	}
 	if err := beginAudit(cmd, AuditEvent{Action: "auth_forget", PeerID: id, Server: getServerFlag(cmd)}); err != nil {
 		return err
 	}
-	if _, _, ok := cfg.TrustedDevice(id); !ok {
+	peer, ok := cfg.Peers[id]
+	if !ok || (peer.TrustedDeviceToken == "" && peer.TrustedDeviceScope == "") {
 		return writeAuthTrustedDeviceResult(cmd, "forget", id, false, fmt.Sprintf("no trusted device stored for %s\n", id))
 	}
 	if err := config.Update(func(fresh *config.Config) error {
@@ -301,12 +331,13 @@ func runAuthImport(cmd *cobra.Command, args []string) (err error) {
 	if err := beginAudit(cmd, AuditEvent{Action: "auth_import_gui"}); err != nil {
 		return err
 	}
-	cfg, err := config.Load()
-	if err != nil {
+	if _, err := config.Load(); err != nil {
 		return errors.New("auth: could not load config")
 	}
-	cfg.SetAccessToken(tok)
-	if err := cfg.Save(); err != nil {
+	if err := config.Update(func(fresh *config.Config) error {
+		fresh.SetAccessToken(tok)
+		return nil
+	}); err != nil {
 		return errors.New("auth: could not save config")
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "imported token from RustDesk desktop app config")
@@ -338,8 +369,10 @@ func runAuthLogout(cmd *cobra.Command, args []string) (err error) {
 		fmt.Fprintln(cmd.OutOrStdout(), "no token stored")
 		return nil
 	}
-	cfg.SetAccessToken("")
-	if err := cfg.Save(); err != nil {
+	if err := config.Update(func(fresh *config.Config) error {
+		fresh.SetAccessToken("")
+		return nil
+	}); err != nil {
 		return errors.New("auth: could not save config")
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "logged out")
@@ -381,12 +414,13 @@ func runAuthSet(cmd *cobra.Command, args []string) (err error) {
 	if err := beginAudit(cmd, AuditEvent{Action: "auth_set"}); err != nil {
 		return err
 	}
-	cfg, err := config.Load()
-	if err != nil {
+	if _, err := config.Load(); err != nil {
 		return errors.New("auth: could not load config")
 	}
-	cfg.SetAccessToken(token)
-	if err := cfg.Save(); err != nil {
+	if err := config.Update(func(fresh *config.Config) error {
+		fresh.SetAccessToken(token)
+		return nil
+	}); err != nil {
 		return errors.New("auth: could not save config")
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "token saved")

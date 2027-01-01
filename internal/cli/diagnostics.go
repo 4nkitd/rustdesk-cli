@@ -33,9 +33,11 @@ func newDoctorCmd() *cobra.Command {
 
 const diagnosticHelp = `Connect to one peer, authenticate in a read-only session, and close it.
 The timeout applies to each connection phase and separately to authentication.
-Capabilities are peer advertisements. Permissions are announcements observed
-during this short probe; missing announcements remain unknown. Success does
-not establish permission to run terminals, tunnels, or file operations.
+Capabilities are peer advertisements from the probed connection's PeerInfo;
+port_forward_mux is only meaningful and populated on a port-forward login.
+Permissions are announcements observed during this short probe; missing
+announcements remain unknown. Success does not establish permission to run
+terminals, tunnels, or file operations.
 Supply --otp or RDC_OTP when the peer requires two-factor authentication.
 Diagnostics makes no screenshot request and retains no screen content, but
 the default session may briefly start desktop capture on the peer.`

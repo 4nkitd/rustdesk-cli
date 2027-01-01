@@ -103,34 +103,35 @@ func runImport(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	importedCount := 0
-	for _, item := range items {
-		id, password, name, info := item.id, item.password, item.name, item.info
-		if stale := item.stale; stale != id {
-			migrateEncodedPeerID(cfg, stale, id)
+	if err := config.Update(func(fresh *config.Config) error {
+		for _, item := range items {
+			id, password, name, info := item.id, item.password, item.name, item.info
+			if stale := item.stale; stale != id {
+				migrateEncodedPeerID(fresh, stale, id)
+			}
+
+			existingPeer, exists := fresh.Peers[id]
+			if exists && existingPeer.Password != "" && !force {
+				continue
+			}
+
+			p := existingPeer
+			p.Password = password
+			if name != "" {
+				p.Name = name
+			}
+			fresh.Peers[id] = p
+
+			if platform := info["platform"]; platform != "" {
+				fresh.AddTag(id, strings.ToLower(platform))
+			} else if hostname := info["hostname"]; hostname != "" {
+				fresh.AddTag(id, strings.ToLower(hostname))
+			}
+
+			importedCount++
 		}
-
-		existingPeer, exists := cfg.Peers[id]
-		if exists && existingPeer.Password != "" && !force {
-			continue
-		}
-
-		p := existingPeer
-		p.Password = password
-		if name != "" {
-			p.Name = name
-		}
-		cfg.Peers[id] = p
-
-		if platform := info["platform"]; platform != "" {
-			cfg.AddTag(id, strings.ToLower(platform))
-		} else if hostname := info["hostname"]; hostname != "" {
-			cfg.AddTag(id, strings.ToLower(hostname))
-		}
-
-		importedCount++
-	}
-
-	if err := cfg.Save(); err != nil {
+		return nil
+	}); err != nil {
 		return fmt.Errorf("import-gui: %w", err)
 	}
 

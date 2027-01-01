@@ -182,6 +182,86 @@ func forwardBanner(addr net.Addr, spec forwardSpec) string {
 	return fmt.Sprintf("listening on %s, forwarding to %s:%d\n", addr, spec.host, spec.port)
 }
 
+type tunnelDialer interface {
+	DialForward(ctx context.Context, host string, port int32, requestMux bool) (*hbb.DialTunnelResult, error)
+	DialLegacy(ctx context.Context, host string, port int32) (*hbb.Tunnel, error)
+}
+
+// configuredTunnelDialer rebuilds DialOpts from current config/flags for each
+// connection so enrolled trusted-device tokens are reused by later mappings,
+// accepts and re-probes. It serializes connection setup so one enrollment
+// does not race another against the conditional-save check, and its OTP copy
+// is consumed by the first connection attempt only.
+type configuredTunnelDialer struct {
+	cmd         *cobra.Command
+	peerID      string
+	password    string
+	trustDevice bool
+	mu          sync.Mutex
+	otpPending  string
+}
+
+func newConfiguredTunnelDialer(cmd *cobra.Command, peerID, password string, trustDevice bool) (*configuredTunnelDialer, error) {
+	if err := checkDialPreconditions(cmd, peerID, trustDevice); err != nil {
+		return nil, err
+	}
+	return &configuredTunnelDialer{
+		cmd:         cmd,
+		peerID:      peerID,
+		password:    password,
+		trustDevice: trustDevice,
+		otpPending:  getOTPFlag(cmd),
+	}, nil
+}
+
+func (d *configuredTunnelDialer) dialOpts(ctx context.Context) (hbb.DialOpts, error) {
+	opts, err := dialOptsFromConfig(d.cmd, d.peerID, d.password, pb.ConnType_PORT_FORWARD, d.trustDevice, d.otpPending)
+	if err != nil {
+		return hbb.DialOpts{}, err
+	}
+	d.otpPending = ""
+	opts.Context = ctx
+	return opts, nil
+}
+
+func (d *configuredTunnelDialer) DialForward(ctx context.Context, host string, port int32, requestMux bool) (*hbb.DialTunnelResult, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	opts, err := d.dialOpts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return hbb.DialTunnel(opts, host, port, requestMux)
+}
+
+func (d *configuredTunnelDialer) DialLegacy(ctx context.Context, host string, port int32) (*hbb.Tunnel, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	opts, err := d.dialOpts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return hbb.NewTunnel(opts, host, port)
+}
+
+type staticTunnelDialer struct {
+	opts hbb.DialOpts
+}
+
+func (d staticTunnelDialer) DialForward(ctx context.Context, host string, port int32, requestMux bool) (*hbb.DialTunnelResult, error) {
+	opts := d.opts
+	opts.Context = ctx
+	opts.ConnType = pb.ConnType_PORT_FORWARD
+	return hbb.DialTunnel(opts, host, port, requestMux)
+}
+
+func (d staticTunnelDialer) DialLegacy(ctx context.Context, host string, port int32) (*hbb.Tunnel, error) {
+	opts := d.opts
+	opts.Context = ctx
+	opts.ConnType = pb.ConnType_PORT_FORWARD
+	return hbb.NewTunnel(opts, host, port)
+}
+
 func runTunnel(cmd *cobra.Command, args []string) (err error) {
 	started := time.Now()
 	var peerID string
@@ -209,23 +289,22 @@ func runTunnel(cmd *cobra.Command, args []string) (err error) {
 	}
 	ctx, stop := signalContext(cmd.Context())
 	defer stop()
-	opts, err := dialOptsChecked(cmd, peerID, password, pb.ConnType_PORT_FORWARD)
+	dialer, err := newConfiguredTunnelDialer(cmd, peerID, password, isTrustDeviceFlag(cmd))
 	if err != nil {
 		return err
 	}
-	opts.Context = ctx
 	if err := beginAudit(cmd, AuditEvent{Action: "tunnel_start", PeerID: peerID, Server: getServerFlag(cmd)}); err != nil {
 		return err
 	}
 	startLogged = true
 
 	if cfg.once {
-		return runTunnelOnce(ctx, opts, cfg.specs[0])
+		return runTunnelOnceWithDialer(ctx, dialer, cfg.specs[0])
 	}
 	if warning := tunnelBindWarning(cfg.bindIP); warning != "" {
 		fmt.Fprint(cmd.ErrOrStderr(), warning)
 	}
-	return runTunnelListeners(ctx, opts, cfg.bindIP, cfg.maxConnections, cfg.specs)
+	return runTunnelListenersWithDialer(ctx, dialer, cfg.bindIP, cfg.maxConnections, cfg.specs)
 }
 
 func tunnelBindWarning(bindIP string) string {
@@ -241,12 +320,16 @@ func newTunnelConn(opts hbb.DialOpts, spec forwardSpec) (*hbb.Tunnel, error) {
 }
 
 func runTunnelOnce(ctx context.Context, opts hbb.DialOpts, spec forwardSpec) error {
+	return runTunnelOnceWithDialer(ctx, staticTunnelDialer{opts: opts}, spec)
+}
+
+func runTunnelOnceWithDialer(ctx context.Context, dialer tunnelDialer, spec forwardSpec) error {
 	stdio, err := newTunnelStdio(os.Stdin, os.Stdout)
 	if err != nil {
 		return err
 	}
 	defer stdio.Close()
-	t, err := newTunnelConn(opts, spec)
+	t, err := dialer.DialLegacy(ctx, spec.host, spec.port)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tunnel: %v\n", err)
 		return err
@@ -269,6 +352,10 @@ func runTunnelListener(ctx context.Context, opts hbb.DialOpts, spec forwardSpec)
 }
 
 func runTunnelListeners(ctx context.Context, opts hbb.DialOpts, bindIP string, maxConnections int, specs []forwardSpec) error {
+	return runTunnelListenersWithDialer(ctx, staticTunnelDialer{opts: opts}, bindIP, maxConnections, specs)
+}
+
+func runTunnelListenersWithDialer(ctx context.Context, dialer tunnelDialer, bindIP string, maxConnections int, specs []forwardSpec) error {
 	services := make([]tunnelListener, 0, len(specs))
 	mappings := make([]*tunnelMapping, 0, len(specs))
 	for _, spec := range specs {
@@ -281,9 +368,7 @@ func runTunnelListeners(ctx context.Context, opts hbb.DialOpts, bindIP string, m
 			closeTunnelMappings(mappings)
 			return fmt.Errorf("bind %s: %w", addr, err)
 		}
-		mappingOpts := opts
-		mappingOpts.Context = ctx
-		mapping := &tunnelMapping{opts: mappingOpts, spec: spec}
+		mapping := &tunnelMapping{dialer: dialer, spec: spec}
 		mappings = append(mappings, mapping)
 		services = append(services, tunnelListener{
 			listener: ln,
@@ -310,8 +395,9 @@ type tunnelProbe struct {
 }
 
 type tunnelMapping struct {
-	opts hbb.DialOpts
-	spec forwardSpec
+	opts   hbb.DialOpts
+	dialer tunnelDialer
+	spec   forwardSpec
 
 	mu      sync.Mutex
 	probe   *tunnelProbe
@@ -319,6 +405,13 @@ type tunnelMapping struct {
 	muxes   map[*hbb.MuxTunnel]struct{}
 	legacy  bool
 	watchWG sync.WaitGroup
+}
+
+func (m *tunnelMapping) dialSource() tunnelDialer {
+	if m.dialer != nil {
+		return m.dialer
+	}
+	return staticTunnelDialer{opts: m.opts}
 }
 
 func (m *tunnelMapping) trackMuxLocked(mux *hbb.MuxTunnel) {
@@ -364,18 +457,14 @@ func (m *tunnelMapping) handle(ctx context.Context, conn net.Conn) error {
 			return pipeMuxTunnel(ctx, mux, m.spec, conn)
 		}
 		if m.legacy {
-			opts := m.opts
 			m.mu.Unlock()
-			opts.Context = ctx
-			return handleTunnelConn(ctx, opts, m.spec, conn)
+			return handleTunnelConn(ctx, m.dialSource(), m.spec, conn)
 		}
 		probe := &tunnelProbe{done: make(chan struct{})}
 		m.probe = probe
 		m.mu.Unlock()
 
-		opts := m.opts
-		opts.Context = ctx
-		result, err := hbb.DialTunnel(opts, m.spec.host, m.spec.port, true)
+		result, err := m.dialSource().DialForward(ctx, m.spec.host, m.spec.port, true)
 
 		m.mu.Lock()
 		if m.probe == probe {
@@ -578,20 +667,17 @@ func serveTunnelListeners(parent context.Context, services []tunnelListener, max
 	return nil
 }
 
-func handleTunnelConn(ctx context.Context, opts hbb.DialOpts, spec forwardSpec, conn net.Conn) error {
+func handleTunnelConn(ctx context.Context, dialer tunnelDialer, spec forwardSpec, conn net.Conn) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	opts.Context = ctx
 	type dialResult struct {
 		tunnel *hbb.Tunnel
 		err    error
 	}
-	dialOpts := opts
-	dialOpts.Context = ctx
 	result := make(chan dialResult, 1)
 	go func() {
-		t, err := newTunnelConn(dialOpts, spec)
+		t, err := dialer.DialLegacy(ctx, spec.host, spec.port)
 		result <- dialResult{tunnel: t, err: err}
 	}()
 

@@ -31,6 +31,7 @@ type trustedPeerHandler func(m *trustedCLIMock, sc *hbb.SecureConn, login *pb.Lo
 type trustedCLIMock struct {
 	t          *testing.T
 	peerID     string
+	peerIDs    map[string]bool
 	rvAddr     string
 	key        string
 	peerPub    ed25519.PublicKey
@@ -68,7 +69,7 @@ func newTrustedCLIMock(t *testing.T, peerID string, handler trustedPeerHandler) 
 		t.Fatal(err)
 	}
 	m := &trustedCLIMock{
-		t: t, peerID: peerID, rvAddr: rv.Addr().String(),
+		t: t, peerID: peerID, peerIDs: map[string]bool{peerID: true}, rvAddr: rv.Addr().String(),
 		key: base64.StdEncoding.EncodeToString(serverPub), peerPub: peerPub, peerPriv: peerPriv,
 		rendezvous: rv, peer: peer, handler: handler,
 	}
@@ -79,8 +80,19 @@ func newTrustedCLIMock(t *testing.T, peerID string, handler trustedPeerHandler) 
 	return m
 }
 
+func (m *trustedCLIMock) acceptsPeer(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.peerIDs[id]
+}
+
+func (m *trustedCLIMock) addPeerID(id string) {
+	m.mu.Lock()
+	m.peerIDs[id] = true
+	m.mu.Unlock()
+}
+
 func (m *trustedCLIMock) serveRendezvous(serverPriv, _ ed25519.PrivateKey) {
-	identity, _ := statusSignedIdentity(serverPriv, m.peerID, m.peerPub)
 	for {
 		conn, err := m.rendezvous.Accept()
 		if err != nil {
@@ -104,7 +116,7 @@ func (m *trustedCLIMock) serveRendezvous(serverPriv, _ ed25519.PrivateKey) {
 				peers := msg.GetOnlineRequest().GetPeers()
 				states := make([]byte, (len(peers)+7)/8)
 				for i, peer := range peers {
-					if peer == m.peerID {
+					if m.acceptsPeer(peer) {
 						states[i/8] |= 0x01 << (7 - i%8)
 					}
 				}
@@ -112,10 +124,12 @@ func (m *trustedCLIMock) serveRendezvous(serverPriv, _ ed25519.PrivateKey) {
 					m.fail(fmt.Errorf("trusted mock online response: %w", err))
 				}
 			case msg.GetPunchHoleRequest() != nil:
-				if msg.GetPunchHoleRequest().GetId() != m.peerID {
-					m.fail(fmt.Errorf("trusted mock unexpected punch peer %q", msg.GetPunchHoleRequest().GetId()))
+				punchID := msg.GetPunchHoleRequest().GetId()
+				if !m.acceptsPeer(punchID) {
+					m.fail(fmt.Errorf("trusted mock unexpected punch peer %q", punchID))
 					return
 				}
+				identity, _ := statusSignedIdentity(serverPriv, punchID, m.peerPub)
 				relay := &pb.RelayResponse{RelayServer: m.peer.Addr().String(), Uuid: "trusted-relay"}
 				if !m.isUnsigned() {
 					relay.Union = &pb.RelayResponse_Pk{Pk: identity}
@@ -156,8 +170,9 @@ func (m *trustedCLIMock) servePeer() {
 					m.fail(fmt.Errorf("trusted mock unsigned relay decode: %w", err))
 					return
 				}
-				if relay.GetRequestRelay().GetId() != m.peerID {
-					m.fail(fmt.Errorf("trusted mock unexpected relay peer %q", relay.GetRequestRelay().GetId()))
+				relayID := relay.GetRequestRelay().GetId()
+				if !m.acceptsPeer(relayID) {
+					m.fail(fmt.Errorf("trusted mock unexpected relay peer %q", relayID))
 					return
 				}
 				frame, err = trustedReadOneFrame(conn)
@@ -180,8 +195,9 @@ func (m *trustedCLIMock) servePeer() {
 				m.fail(fmt.Errorf("trusted mock relay read: %w", err))
 				return
 			}
-			if relay.GetRequestRelay().GetId() != m.peerID {
-				m.fail(fmt.Errorf("trusted mock unexpected relay peer %q", relay.GetRequestRelay().GetId()))
+			relayID := relay.GetRequestRelay().GetId()
+			if !m.acceptsPeer(relayID) {
+				m.fail(fmt.Errorf("trusted mock unexpected relay peer %q", relayID))
 				return
 			}
 			keyPair, err := hbb.GenerateKeyPair()
@@ -189,7 +205,7 @@ func (m *trustedCLIMock) servePeer() {
 				m.fail(err)
 				return
 			}
-			identity, err := statusSignedIdentity(m.peerPriv, m.peerID, keyPair.Pub)
+			identity, err := statusSignedIdentity(m.peerPriv, relayID, keyPair.Pub)
 			if err != nil {
 				m.fail(err)
 				return
@@ -422,7 +438,7 @@ func TestTrustedDeviceFlagDefaultsHelpAndDialOpts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"RustDesk 1.5.1+", "permanent-password", "2FA", "fresh OTP", "trusted devices enabled", "config_write", "replacement", "--json", "peer_id"} {
+	for _, want := range []string{"RustDesk 1.5.1+", "permanent-password", "2FA", "fresh OTP", "trusted devices enabled", "config_write", "replacement", "-c/--connect", "desktop capture", "--trust-device", "--json", "peer_id"} {
 		if !strings.Contains(trustHelp, want) {
 			t.Fatalf("auth trust help missing %q:\n%s", want, trustHelp)
 		}
@@ -431,7 +447,7 @@ func TestTrustedDeviceFlagDefaultsHelpAndDialOpts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"locally", "does not", "revoke", "config_write", "--json", "peer_id"} {
+	for _, want := range []string{"locally", "does not", "revoke", "config_write", "-c/--connect", "--json", "peer_id"} {
 		if !strings.Contains(forgetHelp, want) {
 			t.Fatalf("auth forget help missing %q:\n%s", want, forgetHelp)
 		}

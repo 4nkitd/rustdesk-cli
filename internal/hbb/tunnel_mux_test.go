@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -68,14 +69,18 @@ func TestRecvWindowAccounting(t *testing.T) {
 	if r.Remaining() != MuxInitialWindow-164 {
 		t.Fatalf("failed Accept changed remaining to %d", r.Remaining())
 	}
-	if add, ok := r.Drained(MuxUpdateThreshold - MuxMinFrameCharge); ok || add != 0 {
+	threshold := r.Threshold()
+	if threshold != MuxInitialWindow/2 {
+		t.Fatalf("initial threshold = %d, want %d", threshold, MuxInitialWindow/2)
+	}
+	if add, ok := r.Drained(threshold - MuxMinFrameCharge); ok || add != 0 {
 		t.Fatalf("Drained below threshold = %d,%v", add, ok)
 	}
 	add, ok := r.Drained(MuxMinFrameCharge)
-	if !ok || add != MuxUpdateThreshold {
+	if !ok || add != uint32(threshold) {
 		t.Fatalf("Drained at threshold = %d,%v", add, ok)
 	}
-	if want := MuxInitialWindow - 164 + MuxUpdateThreshold; r.Remaining() != want {
+	if want := MuxInitialWindow - 164 + threshold; r.Remaining() != want {
 		t.Fatalf("remaining after restore = %d, want %d", r.Remaining(), want)
 	}
 	maxInt := uint64(^uint(0) >> 1)
@@ -131,11 +136,50 @@ func TestEffectiveWindowSaturatesAndDrainedCharge(t *testing.T) {
 	if add, ok := r.DrainedCharge(100); ok || add != 0 {
 		t.Fatalf("DrainedCharge(100) = %d,%v, want no update", add, ok)
 	}
-	if add, ok := r.DrainedCharge(MuxUpdateThreshold - 100); !ok || add != MuxUpdateThreshold {
+	threshold := r.Threshold()
+	if add, ok := r.DrainedCharge(threshold - 100); !ok || add != uint32(threshold) {
 		t.Fatalf("DrainedCharge threshold = %d,%v", add, ok)
 	}
-	if want := MuxInitialWindow - 100 + MuxUpdateThreshold; r.Remaining() != want {
+	if want := MuxInitialWindow - 100 + threshold; r.Remaining() != want {
 		t.Fatalf("remaining after DrainedCharge = %d, want %d", r.Remaining(), want)
+	}
+}
+
+func TestRecvWindowSmallerAdvertisedWindowReplenishesBeforeExhaustion(t *testing.T) {
+	for _, window := range []uint32{MuxInitialWindow, 96 << 10, 100 << 10, MuxChannelWindow} {
+		name := fmt.Sprintf("%dKiB", window>>10)
+		t.Run(name, func(t *testing.T) {
+			r := NewRecvWindow(window)
+			effective := effectiveWindow(window)
+			wantThreshold := effective / 2
+			if wantThreshold < MuxMinFrameCharge {
+				wantThreshold = MuxMinFrameCharge
+			}
+			if wantThreshold > MuxUpdateThreshold {
+				wantThreshold = MuxUpdateThreshold
+			}
+			if got := r.Threshold(); got != wantThreshold {
+				t.Fatalf("threshold = %d, want %d", got, wantThreshold)
+			}
+			if r.Threshold() > effective/2 && effective > 2*MuxMinFrameCharge {
+				t.Fatalf("threshold %d too high for window %d", r.Threshold(), effective)
+			}
+			sent := 0
+			chunk := MuxMaxFrame
+			for sent < 4*int(window) {
+				if !r.Accept(chunk) {
+					t.Fatalf("window stalled after %d bytes (remaining=%d threshold=%d)", sent, r.Remaining(), r.Threshold())
+				}
+				add, ok := r.Drained(chunk)
+				if ok {
+					r.Grant(add)
+				}
+				sent += chunk
+			}
+			if r.Threshold() != MuxUpdateThreshold && window >= MuxChannelWindow {
+				t.Fatalf("standard window threshold changed to %d", r.Threshold())
+			}
+		})
 	}
 }
 

@@ -43,5 +43,35 @@ func NewRootCmd() *cobra.Command {
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()
 	configureUsageErrors(root)
+	for _, child := range root.Commands() {
+		if child.Name() == "help" || child.Name() == "completion" {
+			rejectTrustDeviceForTree(child)
+		}
+	}
 	return root
+}
+
+func rejectTrustDeviceForTree(cmd *cobra.Command) {
+	if cmd.RunE != nil {
+		run := cmd.RunE
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			if err := rejectTrustDeviceFlag(cmd); err != nil {
+				return err
+			}
+			return run(cmd, args)
+		}
+	} else if cmd.Run != nil {
+		run := cmd.Run
+		cmd.Run = nil
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			if err := rejectTrustDeviceFlag(cmd); err != nil {
+				return err
+			}
+			run(cmd, args)
+			return nil
+		}
+	}
+	for _, child := range cmd.Commands() {
+		rejectTrustDeviceForTree(child)
+	}
 }

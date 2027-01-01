@@ -71,13 +71,13 @@ func TestDiagnosticsTextExplainsObservations(t *testing.T) {
 	result := hbb.Diagnostics{
 		Version: 1, OK: true, Stage: "complete", Transport: "relay", Secured: &yes,
 		Peer:         &hbb.DiagnosticPeer{Version: &version},
-		Capabilities: map[string]string{"terminal": "advertised"},
+		Capabilities: map[string]string{"terminal": "advertised", "port_forward_mux": "not_advertised"},
 		Permissions:  map[string]*bool{"terminal": nil},
 	}
 	if err := writeDiagnostics(cmd, result); err != nil {
 		t.Fatal(err)
 	}
-	for _, fragment := range []string{"transport: relay", "secured: true", "version: 1.4.1", "hostname: unknown", "capability terminal: advertised", "observed permission terminal: unknown"} {
+	for _, fragment := range []string{"transport: relay", "secured: true", "version: 1.4.1", "hostname: unknown", "capability terminal: advertised", "capability port_forward_mux: not_advertised", "observed permission terminal: unknown"} {
 		if !strings.Contains(output.String(), fragment) {
 			t.Fatalf("missing %q in %s", fragment, output.String())
 		}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -83,9 +84,10 @@ func runConnect(cmd *cobra.Command, args []string) (err error) {
 	if err := beginAudit(cmd, AuditEvent{Action: "connect", PeerID: id, Server: getServerFlag(cmd)}); err != nil {
 		return err
 	}
-	cfg.SetPeersPassword(id, password)
-
-	if err := cfg.Save(); err != nil {
+	if err := config.Update(func(fresh *config.Config) error {
+		fresh.SetPeersPassword(id, password)
+		return nil
+	}); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "connected to %s\n", id); err != nil {
@@ -145,9 +147,10 @@ func runDisconnect(cmd *cobra.Command, args []string) (err error) {
 	if err := beginAudit(cmd, AuditEvent{Action: "disconnect", PeerID: id, Server: getServerFlag(cmd)}); err != nil {
 		return err
 	}
-	cfg.SetPeersPassword(id, "")
-
-	if err := cfg.Save(); err != nil {
+	if err := config.Update(func(fresh *config.Config) error {
+		fresh.SetPeersPassword(id, "")
+		return nil
+	}); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "disconnected from %s\n", id); err != nil {
@@ -201,29 +204,37 @@ func dialOptsChecked(cmd *cobra.Command, peerID, password string, connType pb.Co
 	return dialOptsFor(cmd, peerID, password, connType, isTrustDeviceFlag(cmd))
 }
 
-func dialOptsFor(cmd *cobra.Command, peerID, password string, connType pb.ConnType, trustDevice bool) (hbb.DialOpts, error) {
+var trustedDeviceNoteMu sync.Mutex
+
+func writeTrustedDeviceNote(cmd *cobra.Command, format string, args ...any) {
+	if cmd == nil {
+		return
+	}
+	trustedDeviceNoteMu.Lock()
+	defer trustedDeviceNoteMu.Unlock()
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), format, args...)
+}
+
+func checkDialPreconditions(cmd *cobra.Command, peerID string, trustDevice bool) error {
 	if trustDevice {
 		if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
-			return hbb.DialOpts{}, err
+			return err
 		}
 		if (hbb.DialOpts{PeerID: peerID}).IsDirect() {
-			return hbb.DialOpts{}, errTrustedDeviceDirectUnsupported
+			return errTrustedDeviceDirectUnsupported
 		}
 	}
-	insecure, err := insecureConsent(cmd, peerID)
-	if err != nil {
-		return hbb.DialOpts{}, err
-	}
-	if password == "" {
-		password = getPasswordFlag(cmd)
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		return hbb.DialOpts{}, fmt.Errorf("config: %w", err)
-	}
+	_, err := insecureConsent(cmd, peerID)
+	return err
+}
+
+// applyTrustedDeviceDialOpts attaches stored trusted-device state and per-dial
+// callbacks resolved from cfg. Callers rebuild opts for every connection so a
+// token enrolled by one login is visible to the next dial.
+func applyTrustedDeviceDialOpts(cmd *cobra.Command, cfg *config.Config, peerID string, trustDevice bool, opts *hbb.DialOpts) {
+	var storedBlob string
 	var trustedToken []byte
 	trustedScope := ""
-	storedBlob := ""
 	if stored, scope, ok := cfg.TrustedDevice(peerID); ok {
 		storedBlob = stored
 		registerAuditSecret(cmd, stored)
@@ -233,52 +244,15 @@ func dialOptsFor(cmd *cobra.Command, peerID, password string, connType pb.ConnTy
 			trustedScope = scope
 			registerTrustedDeviceAuditSecrets(cmd, token)
 		} else {
-			fmt.Fprintln(cmd.ErrOrStderr(), "note: ignored unreadable saved trusted-device credential; re-enroll with --trust-device or rdcli auth trust")
+			writeTrustedDeviceNote(cmd, "note: ignored unreadable saved trusted-device credential; re-enroll with --trust-device or rdcli auth trust\n")
 		}
 	}
-	opts := hbb.DialOpts{
-		Server:             getServerFlag(cmd),
-		PeerID:             peerID,
-		Password:           password,
-		OTP:                getOTPFlag(cmd),
-		Key:                getKeyFlag(cmd),
-		Token:              getTokenFlag(cmd),
-		ForceRelay:         isRelayFlag(cmd),
-		Yes:                insecure,
-		ConnType:           connType,
-		Timeout:            getTimeoutFlag(cmd),
-		Context:            cmd.Context(),
-		TrustDevice:        trustDevice,
-		TrustedDeviceToken: trustedToken,
-		TrustedDeviceScope: trustedScope,
-	}
-	if trustDevice {
-		opts.OnTrustedDeviceToken = func(token []byte, scope string) error {
-			registerTrustedDeviceAuditSecrets(cmd, token)
-			registerAuditSecret(cmd, scope)
-			encrypted, err := hbb.EncryptTrustedDeviceToken(token)
-			if err != nil {
-				return errors.New("could not store trusted-device credential")
-			}
-			registerAuditSecret(cmd, encrypted)
-			if err := config.Update(func(fresh *config.Config) error {
-				if current, _, ok := fresh.TrustedDevice(peerID); ok && current != storedBlob {
-					return errors.New("trusted-device credential changed concurrently")
-				}
-				fresh.SetTrustedDevice(peerID, encrypted, scope)
-				return nil
-			}); err != nil {
-				return errors.New("could not store trusted-device credential")
-			}
-			return nil
-		}
-		opts.OnTrustedDeviceSkipped = func() {
-			fmt.Fprintln(cmd.ErrOrStderr(), "note: peer did not require 2FA; no trusted-device credential was enrolled")
-		}
-	}
+	opts.TrustDevice = trustDevice
+	opts.TrustedDeviceToken = trustedToken
+	opts.TrustedDeviceScope = trustedScope
 	opts.OnTrustedDeviceRejected = func(rejectedScope string) error {
 		if !trustDevice {
-			fmt.Fprintln(cmd.ErrOrStderr(), "note: peer rejected the saved trusted-device credential; re-enroll with --trust-device or rdcli auth trust, or remove it with rdcli auth forget")
+			writeTrustedDeviceNote(cmd, "note: peer rejected the saved trusted-device credential; re-enroll with --trust-device or rdcli auth trust, or remove it with rdcli auth forget\n")
 			return nil
 		}
 		if storedBlob == "" {
@@ -292,7 +266,69 @@ func dialOptsFor(cmd *cobra.Command, peerID, password string, connType pb.ConnTy
 		}
 		return nil
 	}
+	if !trustDevice {
+		return
+	}
+	opts.OnTrustedDeviceToken = func(token []byte, scope string) error {
+		registerTrustedDeviceAuditSecrets(cmd, token)
+		registerAuditSecret(cmd, scope)
+		encrypted, err := hbb.EncryptTrustedDeviceToken(token)
+		if err != nil {
+			return errors.New("could not store trusted-device credential")
+		}
+		registerAuditSecret(cmd, encrypted)
+		if err := config.Update(func(fresh *config.Config) error {
+			if current, _, ok := fresh.TrustedDevice(peerID); ok && current != storedBlob {
+				return errors.New("trusted-device credential changed concurrently")
+			}
+			fresh.SetTrustedDevice(peerID, encrypted, scope)
+			return nil
+		}); err != nil {
+			return errors.New("could not store trusted-device credential")
+		}
+		return nil
+	}
+	opts.OnTrustedDeviceSkipped = func() {
+		writeTrustedDeviceNote(cmd, "note: peer did not require 2FA; no trusted-device credential was enrolled\n")
+	}
+}
+
+// dialOptsFromConfig builds per-dial options from current config/flags. Password
+// and OTP are resolved by the caller so interactive input is read once.
+func dialOptsFromConfig(cmd *cobra.Command, peerID, password string, connType pb.ConnType, trustDevice bool, otp string) (hbb.DialOpts, error) {
+	if err := checkDialPreconditions(cmd, peerID, trustDevice); err != nil {
+		return hbb.DialOpts{}, err
+	}
+	insecure, err := insecureConsent(cmd, peerID)
+	if err != nil {
+		return hbb.DialOpts{}, err
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return hbb.DialOpts{}, fmt.Errorf("config: %w", err)
+	}
+	opts := hbb.DialOpts{
+		Server:     getServerFlag(cmd),
+		PeerID:     peerID,
+		Password:   password,
+		OTP:        otp,
+		Key:        getKeyFlag(cmd),
+		Token:      getTokenFlag(cmd),
+		ForceRelay: isRelayFlag(cmd),
+		Yes:        insecure,
+		ConnType:   connType,
+		Timeout:    getTimeoutFlag(cmd),
+		Context:    cmd.Context(),
+	}
+	applyTrustedDeviceDialOpts(cmd, cfg, peerID, trustDevice, &opts)
 	return opts, nil
+}
+
+func dialOptsFor(cmd *cobra.Command, peerID, password string, connType pb.ConnType, trustDevice bool) (hbb.DialOpts, error) {
+	if password == "" {
+		password = getPasswordFlag(cmd)
+	}
+	return dialOptsFromConfig(cmd, peerID, password, connType, trustDevice, getOTPFlag(cmd))
 }
 
 func dialOpts(cmd *cobra.Command, peerID, password string, connType pb.ConnType) hbb.DialOpts {

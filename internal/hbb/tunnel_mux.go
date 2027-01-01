@@ -132,7 +132,19 @@ func muxCharge(n int) int {
 type RecvWindow struct {
 	granted            uint32
 	remaining          int
+	threshold          int
 	drainedSinceUpdate int64
+}
+
+func muxUpdateThresholdForWindow(window int) int {
+	threshold := window / 2
+	if threshold < MuxMinFrameCharge {
+		threshold = MuxMinFrameCharge
+	}
+	if threshold > MuxUpdateThreshold {
+		threshold = MuxUpdateThreshold
+	}
+	return threshold
 }
 
 func NewRecvWindow(window uint32) *RecvWindow {
@@ -140,13 +152,19 @@ func NewRecvWindow(window uint32) *RecvWindow {
 	if granted < MuxInitialWindow {
 		granted = MuxInitialWindow
 	}
+	effective := effectiveWindow(granted)
 	return &RecvWindow{
 		granted:   granted,
-		remaining: effectiveWindow(granted),
+		remaining: effective,
+		threshold: muxUpdateThresholdForWindow(effective),
 	}
 }
 
 func (r *RecvWindow) Remaining() int { return r.remaining }
+
+// Threshold is the drained-byte threshold that triggers a WindowUpdate. It is
+// half the effective receive window, bounded by the standard window threshold.
+func (r *RecvWindow) Threshold() int { return r.threshold }
 
 func (r *RecvWindow) Accept(n int) bool {
 	c := muxCharge(n)
@@ -174,7 +192,11 @@ func (r *RecvWindow) DrainedCharge(charge int) (uint32, bool) {
 	} else {
 		sum = r.drainedSinceUpdate + int64(charge)
 	}
-	if sum < int64(MuxUpdateThreshold) {
+	threshold := r.threshold
+	if threshold <= 0 {
+		threshold = MuxUpdateThreshold
+	}
+	if sum < int64(threshold) {
 		r.drainedSinceUpdate = sum
 		return 0, false
 	}
@@ -347,22 +369,22 @@ const (
 )
 
 type MuxTunnel struct {
-	conn         *Conn
-	dataQ        chan muxOutbound
-	controlQ     chan muxOutbound
-	done         chan struct{}
-	failOnce     sync.Once
-	wg           sync.WaitGroup
-	writeMu      sync.Mutex
-	stopping     atomic.Bool
-	mu           sync.Mutex
-	err          error
-	channels     map[int32]*MuxChannel
-	nextID       int32
-	echoPending  atomic.Int32
-	lastActivity atomic.Int64
-	readTimeout  time.Duration
-	keepalive    time.Duration
+	conn        *Conn
+	dataQ       chan muxOutbound
+	controlQ    chan muxOutbound
+	done        chan struct{}
+	failOnce    sync.Once
+	wg          sync.WaitGroup
+	writeMu     sync.Mutex
+	stopping    atomic.Bool
+	mu          sync.Mutex
+	err         error
+	channels    map[int32]*MuxChannel
+	nextID      int32
+	echoPending atomic.Int32
+	lastInbound atomic.Int64
+	readTimeout time.Duration
+	keepalive   time.Duration
 }
 
 func newMuxTunnel(c *Conn) *MuxTunnel {
@@ -376,7 +398,7 @@ func newMuxTunnel(c *Conn) *MuxTunnel {
 		readTimeout: muxReadTimeout,
 		keepalive:   muxKeepaliveInterval,
 	}
-	m.lastActivity.Store(time.Now().UnixNano())
+	m.lastInbound.Store(time.Now().UnixNano())
 	m.wg.Add(3)
 	go m.readLoop()
 	go m.writeLoop()
@@ -616,12 +638,11 @@ func (m *MuxTunnel) writeLoop() {
 			m.fail(err)
 			return
 		}
-		m.noteActivity()
 	}
 }
 
-func (m *MuxTunnel) noteActivity() {
-	m.lastActivity.Store(time.Now().UnixNano())
+func (m *MuxTunnel) noteInbound() {
+	m.lastInbound.Store(time.Now().UnixNano())
 }
 
 func (m *MuxTunnel) keepaliveLoop() {
@@ -636,15 +657,17 @@ func (m *MuxTunnel) keepaliveLoop() {
 	}
 	timer := time.NewTimer(tick)
 	defer timer.Stop()
+	var lastKeepalive time.Time
 	for {
 		select {
 		case <-m.done:
 			return
 		case <-timer.C:
-			last := time.Unix(0, m.lastActivity.Load())
-			if time.Since(last) >= interval {
+			lastInbound := time.Unix(0, m.lastInbound.Load())
+			now := time.Now()
+			if now.Sub(lastInbound) >= interval && (lastKeepalive.IsZero() || now.Sub(lastKeepalive) >= interval) {
 				msg := &pb.Message{Union: &pb.Message_TestDelay{TestDelay: &pb.TestDelay{
-					Time:       time.Now().UnixMilli(),
+					Time:       now.UnixMilli(),
 					FromClient: true,
 				}}}
 				select {
@@ -654,7 +677,7 @@ func (m *MuxTunnel) keepaliveLoop() {
 				}
 				select {
 				case m.controlQ <- muxOutbound{kind: muxFrameControl, msg: msg}:
-					m.noteActivity()
+					lastKeepalive = now
 				case <-m.done:
 					return
 				default:
@@ -701,7 +724,7 @@ func (m *MuxTunnel) readLoop() {
 			m.fail(fmt.Errorf("hbb: mux read: %w", err))
 			return
 		}
-		m.noteActivity()
+		m.noteInbound()
 		msg := &pb.Message{}
 		if err := decodePeerMessage(raw, msg); err != nil {
 			debugf("hbb debug: mux skipping malformed message: %v\n", err)
@@ -921,14 +944,18 @@ func (ch *MuxChannel) handlePeerClose() {
 }
 
 func (ch *MuxChannel) terminateLocal(cause error) bool {
-	return ch.terminateLocalMode(cause, true)
+	return ch.terminateLocalMode(cause, true, false)
 }
 
 func (ch *MuxChannel) terminateLocalQuiet(cause error) bool {
-	return ch.terminateLocalMode(cause, false)
+	return ch.terminateLocalMode(cause, false, false)
 }
 
-func (ch *MuxChannel) terminateLocalMode(cause error, notifyPeer bool) bool {
+func (ch *MuxChannel) terminateLocalDrop(cause error) bool {
+	return ch.terminateLocalMode(cause, true, true)
+}
+
+func (ch *MuxChannel) terminateLocalMode(cause error, notifyPeer, dropQueued bool) bool {
 	ch.outMu.Lock()
 	defer ch.outMu.Unlock()
 	ch.mu.Lock()
@@ -936,7 +963,7 @@ func (ch *MuxChannel) terminateLocalMode(cause error, notifyPeer bool) bool {
 	if cause != nil {
 		kind = termLocalErr
 	}
-	if !ch.terminateLocked(kind, cause, false) {
+	if !ch.terminateLocked(kind, cause, dropQueued) {
 		ch.mu.Unlock()
 		return false
 	}
@@ -1276,8 +1303,8 @@ func (ch *MuxChannel) PipeContext(ctx context.Context, local io.ReadWriteCloser)
 				closeLocal()
 			}
 		case <-ctx.Done():
+			ch.terminateLocalDrop(ctx.Err())
 			closeLocal()
-			ch.terminateLocalQuiet(ctx.Err())
 		case <-stopWatch:
 		}
 	}()

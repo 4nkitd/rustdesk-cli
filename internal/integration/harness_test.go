@@ -236,6 +236,20 @@ func signedID(key ed25519.PrivateKey, public []byte) ([]byte, error) {
 type peerFixture struct {
 	args             []string
 	rendezvous, peer *fixtureServer
+	scope            string
+}
+
+type peerFixtureConfig struct {
+	platform        string
+	version         string
+	connType        pb.ConnType
+	loginError      string
+	features        *pb.Features
+	expectedToken   []byte
+	issuedToken     []byte
+	trusted2FA      bool
+	trustedResponse bool
+	handler         func(*hbb.SecureConn, *pb.LoginRequest) error
 }
 
 func newPeerFixture(t *testing.T, connType pb.ConnType, loginError string, handler func(*hbb.SecureConn) error) peerFixture {
@@ -263,7 +277,40 @@ func newTunnelFixture(t *testing.T, features *pb.Features, handler func(*hbb.Sec
 }
 
 func platformFixtureWith(t *testing.T, platform, version string, connType pb.ConnType, loginError string, features *pb.Features, handler func(*hbb.SecureConn, *pb.LoginRequest) error) peerFixture {
+	return peerFixtureFromConfig(t, peerFixtureConfig{
+		platform: platform, version: version, connType: connType,
+		loginError: loginError, features: features, handler: handler,
+	})
+}
+
+func trustedPeerFixture(t *testing.T, token []byte, enroll bool) peerFixture {
 	t.Helper()
+	cfg := peerFixtureConfig{
+		platform: "Linux", version: "1.5.5", connType: pb.ConnType_DEFAULT_CONN,
+		features: &pb.Features{Terminal: true}, trustedResponse: true,
+		handler: func(sc *hbb.SecureConn, _ *pb.LoginRequest) error {
+			for {
+				var message pb.Message
+				if err := readProto(sc, &message); err != nil {
+					return nil
+				}
+			}
+		},
+	}
+	if enroll {
+		cfg.trusted2FA = true
+		cfg.issuedToken = token
+	} else {
+		cfg.expectedToken = token
+	}
+	return peerFixtureFromConfig(t, cfg)
+}
+
+func peerFixtureFromConfig(t *testing.T, cfg peerFixtureConfig) peerFixture {
+	t.Helper()
+	platform, version, connType := cfg.platform, cfg.version, cfg.connType
+	loginError, features, handler := cfg.loginError, cfg.features, cfg.handler
+	expectedToken, issuedToken := cfg.expectedToken, cfg.issuedToken
 	serverPublic, serverPrivate, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -322,8 +369,15 @@ func platformFixtureWith(t *testing.T, platform, version string, connType pb.Con
 		if login == nil || !bytes.Equal(login.GetPassword(), proof[:]) {
 			return errors.New("missing fixture password proof")
 		}
-		if !login.GetTrustedDeviceV2Supported() || len(login.GetTrustedDeviceV2Token()) != 0 || len(login.GetHwid()) != 0 {
+		if !login.GetTrustedDeviceV2Supported() || len(login.GetHwid()) != 0 {
 			return errors.New("secure fixture login did not advertise trusted-device v2 support safely")
+		}
+		if expectedToken != nil {
+			if !bytes.Equal(login.GetTrustedDeviceV2Token(), expectedToken) {
+				return errors.New("fixture login did not send expected trusted-device token")
+			}
+		} else if len(login.GetTrustedDeviceV2Token()) != 0 {
+			return errors.New("fixture login sent unexpected trusted-device token")
 		}
 		if connType == pb.ConnType_TERMINAL {
 			if login.GetTerminal() == nil {
@@ -353,8 +407,28 @@ func platformFixtureWith(t *testing.T, platform, version string, connType pb.Con
 			Version: version, Platform: platform, Hostname: "integration-fixture",
 			Features: features, Displays: []*pb.DisplayInfo{{Width: 3, Height: 2}},
 		}}}
+		if cfg.trustedResponse {
+			response.TrustedDeviceV2Supported = true
+		}
 		if loginError != "" {
 			response.Union = &pb.LoginResponse_Error{Error: loginError}
+		}
+		if cfg.trusted2FA {
+			if err := writeProto(sc, &pb.Message{Union: &pb.Message_LoginResponse{LoginResponse: &pb.LoginResponse{
+				Union: &pb.LoginResponse_Error{Error: "2FA Required"}, TrustedDeviceV2Supported: true,
+			}}}); err != nil {
+				return err
+			}
+			if err := readProto(sc, message); err != nil {
+				return err
+			}
+			auth := message.GetAuth_2Fa()
+			if auth == nil || auth.GetCode() != "012345" || !auth.GetTrustThisDevice() || len(auth.GetHwid()) != 0 {
+				return errors.New("fixture expected trusted-device enrollment Auth2FA")
+			}
+		}
+		if issuedToken != nil {
+			response.TrustedDeviceV2Token = issuedToken
 		}
 		if err := writeProto(sc, &pb.Message{Union: &pb.Message_LoginResponse{LoginResponse: response}}); err != nil {
 			return err
@@ -400,6 +474,7 @@ func platformFixtureWith(t *testing.T, platform, version string, connType pb.Con
 	return peerFixture{
 		args:       []string{"--server", rendezvous.addr, "--key", serverKey, "--token", fixtureToken, "--password", fixturePassword, "--relay", "--timeout", "2s"},
 		rendezvous: rendezvous, peer: peer,
+		scope: hbb.TrustedDeviceScope(rendezvous.addr, peerPublic),
 	}
 }
 

@@ -481,6 +481,13 @@ func TestTrustedDeviceCLITrustDeviceRejectedOnNoDialCommands(t *testing.T) {
 	before := readFileString(t, configPath)
 	cases := [][]string{
 		{"status", "--trust-device"},
+		{"--trust-device"},
+		{"config", "--trust-device"},
+		{"config", "path", "--trust-device"},
+		{"completion", "--trust-device"},
+		{"completion", "bash", "--trust-device"},
+		{"help", "--trust-device"},
+		{"auth", "trust", "123456789", "--trust-device"},
 		{"connect", "123456789", "--password", "pw", "--trust-device"},
 		{"disconnect", "123456789", "--trust-device"},
 		{"auth", "status", "--trust-device"},
@@ -595,4 +602,75 @@ func TestTrustedDeviceCLIServerErrorClearsTokenWithTrustDevice(t *testing.T) {
 	if _, _, ok := cfgAfter.TrustedDevice("123456789"); ok {
 		t.Fatal("explicit --trust-device did not clear server-rejected token")
 	}
+}
+
+func TestAuthTrustAndForgetConnectFlagAndStrayScope(t *testing.T) {
+	t.Setenv("RDC_DEBUG", "")
+	t.Run("auth trust uses -c", func(t *testing.T) {
+		setupExecTestEnv(t)
+		token := trustedToken(0x89)
+		mock := newTrustedCLIMock(t, "123456789", trustedEnrollHandler(token))
+		saveExecTestConfig(t, mock.config("pw"))
+		out, err := runCLI(t, "-c", "123456789", "auth", "trust", "--otp", "012345", "--relay", "--timeout", "2s")
+		if err != nil {
+			t.Fatalf("auth trust -c failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "trusted device saved for 123456789") {
+			t.Fatalf("auth trust -c output = %q", out)
+		}
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, scope, ok := cfg.TrustedDevice("123456789")
+		if !ok || scope != mock.scope() {
+			t.Fatalf("auth trust -c did not save token: %q %q %v", stored, scope, ok)
+		}
+	})
+	t.Run("auth trust rejects redundant flag before dialing", func(t *testing.T) {
+		setupExecTestEnv(t)
+		mock := newTrustedCLIMock(t, "123456789", trustedEnrollHandler(trustedToken(0x8a)))
+		saveExecTestConfig(t, mock.config("pw"))
+		before := readFileString(t, config.Path())
+		out, err := runCLI(t, "auth", "trust", "123456789", "--trust-device", "--otp", "012345", "--relay", "--timeout", "2s")
+		var usage *UsageError
+		if !errors.As(err, &usage) || statusExitCode(err) != 2 || !strings.Contains(err.Error(), "--trust-device") {
+			t.Fatalf("auth trust --trust-device = %T %v out=%q, want usage error", err, err, out)
+		}
+		if mock.conns.Load() != 0 {
+			t.Fatal("redundant auth trust flag dialed peer")
+		}
+		if readFileString(t, config.Path()) != before {
+			t.Fatal("redundant auth trust flag changed config")
+		}
+	})
+	t.Run("auth forget uses -c and clears stray scope", func(t *testing.T) {
+		setupExecTestEnv(t)
+		cfg := &config.Config{
+			Server: "srv.example",
+			Peers: map[string]config.Peer{
+				"123456789": {Name: "home", Password: "pw", TrustedDeviceScope: "v2|srv.example:21116|stray"},
+			},
+		}
+		saveExecTestConfig(t, cfg)
+		out, err := runCLI(t, "-c", "123456789", "auth", "forget", "--json")
+		if err != nil {
+			t.Fatalf("auth forget -c failed: %v\n%s", err, out)
+		}
+		loaded, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer := loaded.Peers["123456789"]
+		if peer.TrustedDeviceToken != "" || peer.TrustedDeviceScope != "" {
+			t.Fatalf("auth forget left stray credential: %+v", peer)
+		}
+		if !strings.Contains(out, `"trusted_device_saved":false`) || !strings.Contains(out, `"peer_id":"123456789"`) {
+			t.Fatalf("auth forget -c JSON = %q", out)
+		}
+		again, err := runCLI(t, "auth", "forget", "123456789")
+		if err != nil || !strings.Contains(again, "no trusted device stored for 123456789") {
+			t.Fatalf("second auth forget = %q err=%v", again, err)
+		}
+	})
 }

@@ -94,13 +94,15 @@ func (e *execPolicyTargetError) Error() string { return e.err.Error() }
 func (e *execPolicyTargetError) Unwrap() error { return e.err }
 
 type execDialBase struct {
-	Server     string
-	OTP        string
-	Key        string
-	Token      string
-	ForceRelay bool
-	Yes        bool
-	Timeout    time.Duration
+	Server      string
+	OTP         string
+	Key         string
+	Token       string
+	ForceRelay  bool
+	Yes         bool
+	Timeout     time.Duration
+	TrustDevice bool
+	cmd         *cobra.Command
 }
 
 type execHostExecutor func(parent context.Context, base execDialBase, host execPeer, password, command string, commandTimeout time.Duration) execHostResult
@@ -167,6 +169,12 @@ func runExecWith(cmd *cobra.Command, args []string, execute execHostExecutor) (e
 			return execPolicyDeniedAudit(cmd, "", getServerFlag(cmd), err)
 		}
 	}
+	trustDevice := isTrustDeviceFlag(cmd)
+	if trustDevice {
+		if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
+			return execPolicyDeniedAudit(cmd, "", getServerFlag(cmd), err)
+		}
+	}
 	selectionServer := getServerFlag(cmd)
 	if err := writeAuditEvent(cmd, AuditEvent{
 		Action:  "exec",
@@ -198,18 +206,34 @@ func runExecWith(cmd *cobra.Command, args []string, execute execHostExecutor) (e
 		}
 		return err
 	}
+	if trustDevice {
+		if err := validateExecTrustedTargets(peers); err != nil {
+			auditErr := writeAuditEvent(cmd, AuditEvent{
+				Action:  "exec",
+				Server:  selectionServer,
+				Outcome: "failure",
+				Error:   err.Error(),
+			})
+			if auditErr != nil {
+				return fmt.Errorf("%w (audit: %v)", err, auditErr)
+			}
+			return err
+		}
+	}
 	overridePassword, useOverride, err := resolveExecPassword(cmd)
 	if err != nil {
 		return err
 	}
 	base := execDialBase{
-		Server:     getServerFlag(cmd),
-		OTP:        getOTPFlag(cmd),
-		Key:        getKeyFlag(cmd),
-		Token:      getTokenFlag(cmd),
-		ForceRelay: isRelayFlag(cmd),
-		Yes:        isYesFlag(cmd),
-		Timeout:    getTimeoutFlag(cmd),
+		Server:      getServerFlag(cmd),
+		OTP:         getOTPFlag(cmd),
+		Key:         getKeyFlag(cmd),
+		Token:       getTokenFlag(cmd),
+		ForceRelay:  isRelayFlag(cmd),
+		Yes:         isYesFlag(cmd),
+		Timeout:     getTimeoutFlag(cmd),
+		TrustDevice: trustDevice,
+		cmd:         cmd,
 	}
 
 	ctx, stop := signalContext(cmd.Context())
@@ -444,6 +468,15 @@ func selectExecPeersWith(cmd *cobra.Command, targets, tags []string, onlineOnly 
 	return peers, nil
 }
 
+func validateExecTrustedTargets(peers []execPeer) error {
+	for _, peer := range peers {
+		if (hbb.DialOpts{PeerID: peer.ID}).IsDirect() {
+			return errTrustedDeviceDirectUnsupported
+		}
+	}
+	return nil
+}
+
 func checkExecPolicyTarget(cmd *cobra.Command, cfg *config.Config, id string) error {
 	if err := enforcePolicyTarget(cmd, cfg, id, getServerFlag(cmd)); err != nil {
 		return &execPolicyTargetError{peerID: id, err: err}
@@ -498,21 +531,36 @@ func runExecHost(parent context.Context, base execDialBase, host execPeer, passw
 	})
 	defer timer.Stop()
 
-	opts := hbb.DialOpts{
-		Server:     base.Server,
-		PeerID:     host.ID,
-		Password:   password,
-		OTP:        base.OTP,
-		Key:        base.Key,
-		Token:      base.Token,
-		ForceRelay: base.ForceRelay,
-		Yes:        base.Yes || host.AllowInsecure,
-		ConnType:   pb.ConnType_TERMINAL,
-		Timeout:    base.Timeout,
-		Context:    hostCtx,
-	}
 	var output boundedOutputWriter
 	output.limit = maxExecOutputBytes
+	var opts hbb.DialOpts
+	if base.cmd != nil {
+		var err error
+		opts, err = dialOptsFromConfig(base.cmd, host.ID, password, pb.ConnType_TERMINAL, base.TrustDevice, base.OTP)
+		if err != nil {
+			timer.Stop()
+			return commandResult(host.ID, start, &output, false, err)
+		}
+		opts.Yes = opts.Yes || host.AllowInsecure
+		opts.Context = hostCtx
+		if opts.Timeout <= 0 {
+			opts.Timeout = base.Timeout
+		}
+	} else {
+		opts = hbb.DialOpts{
+			Server:     base.Server,
+			PeerID:     host.ID,
+			Password:   password,
+			OTP:        base.OTP,
+			Key:        base.Key,
+			Token:      base.Token,
+			ForceRelay: base.ForceRelay,
+			Yes:        base.Yes || host.AllowInsecure,
+			ConnType:   pb.ConnType_TERMINAL,
+			Timeout:    base.Timeout,
+			Context:    hostCtx,
+		}
+	}
 	err := runShOneShotWithOptions(hostCtx, opts, command, shCommandOptions{}, commandTimeout, &output, func() {
 		opened = true
 		timer.Stop()

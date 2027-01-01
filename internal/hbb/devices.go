@@ -99,13 +99,29 @@ func (s *localSource) Tags(id string) []string {
 }
 
 func (s *localSource) AddTag(id, tag string) error {
-	s.cfg.AddTag(id, tag)
-	return s.cfg.Save()
+	var updated config.Config
+	if err := config.Update(func(fresh *config.Config) error {
+		fresh.AddTag(id, tag)
+		updated = *fresh
+		return nil
+	}); err != nil {
+		return err
+	}
+	*s.cfg = updated
+	return nil
 }
 
 func (s *localSource) RemoveTag(id, tag string) error {
-	s.cfg.RemoveTag(id, tag)
-	return s.cfg.Save()
+	var updated config.Config
+	if err := config.Update(func(fresh *config.Config) error {
+		fresh.RemoveTag(id, tag)
+		updated = *fresh
+		return nil
+	}); err != nil {
+		return err
+	}
+	*s.cfg = updated
+	return nil
 }
 
 type apiEntry struct {
