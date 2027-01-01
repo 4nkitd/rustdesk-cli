@@ -28,6 +28,7 @@ func setupExecTestEnv(t *testing.T) string {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	t.Setenv("RDC_CONFIG", filepath.Join(home, "rdcli.toml"))
 	return filepath.Join(home, "rdcli.toml")
 }

@@ -327,7 +327,11 @@ func GUIAccessToken() string {
 		filepath.Join(home, "Library", "Preferences", "com.carriez.RustDesk", "RustDesk_local.toml"),
 		filepath.Join(home, ".config", "rustdesk", "RustDesk_local.toml"),
 		filepath.Join(home, ".local", "share", "rustdesk", "RustDesk_local.toml"),
-		filepath.Join(home, "AppData", "Roaming", "RustDesk", "RustDesk_local.toml"),
+	}
+	if runtime.GOOS == "windows" {
+		if dir, err := os.UserConfigDir(); err == nil {
+			candidates = append(candidates, filepath.Join(dir, "RustDesk", "config", "RustDesk_local.toml"))
+		}
 	}
 	for _, p := range candidates {
 		if tok := parseLocalAccessToken(p); tok != "" {

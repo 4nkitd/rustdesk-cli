@@ -19,6 +19,7 @@ func authSafetyHome(t *testing.T) string {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	t.Setenv("RDC_CONFIG", filepath.Join(home, "path-credential-canary", "config.toml"))
 	for _, name := range []string{"RDC_TOKEN", "RDC_PASSWORD", "RDC_KEY", "RDC_SERVER"} {
 		t.Setenv(name, name+"-credential-canary")

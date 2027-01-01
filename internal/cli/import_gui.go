@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -157,6 +158,15 @@ func resolveSourceDir(cmd *cobra.Command) (string, error) {
 }
 
 func detectRustDeskPeersDir() (string, error) {
+	if runtime.GOOS == "windows" {
+		if dir, err := os.UserConfigDir(); err == nil {
+			winPath := filepath.Join(dir, "RustDesk", "config", "peers")
+			if info, err := os.Stat(winPath); err == nil && info.IsDir() {
+				return winPath, nil
+			}
+		}
+	}
+
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("user home dir: %w", err)
@@ -242,6 +252,7 @@ func parsePeerFile(path string) (id, password, name string, info map[string]stri
 	var inPasswordArray bool
 	var passwordBytes []byte
 	var currentSection string
+	var alias string
 
 	for i := 0; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
@@ -290,6 +301,10 @@ func parsePeerFile(path string) (id, password, name string, info map[string]stri
 				v := strings.TrimSpace(line[eq+1:])
 				info[k] = parseTOMLString(v)
 			}
+		} else if currentSection == "options" {
+			if k, v, ok := strings.Cut(line, "="); ok && strings.TrimSpace(k) == "alias" {
+				alias = strings.TrimSpace(parseTOMLString(v))
+			}
 		}
 	}
 
@@ -297,7 +312,9 @@ func parsePeerFile(path string) (id, password, name string, info map[string]stri
 
 	username := info["username"]
 	hostname := info["hostname"]
-	if username != "" && hostname != "" {
+	if alias != "" {
+		name = alias
+	} else if username != "" && hostname != "" {
 		name = username + "-" + hostname
 	} else if username != "" {
 		name = username

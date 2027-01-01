@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -848,28 +847,20 @@ func decryptH1Blob(blob string, machineID []byte) ([]byte, error) {
 	}
 	var key [32]byte
 	copy(key[:], machineID)
-	if len(payload) < 1+24+16 {
-		return nil, errors.New("h1 blob too short")
+	if len(payload) >= 1+24+16 && payload[0] == 1 {
+		var nonce [24]byte
+		copy(nonce[:], payload[1:25])
+		if open, ok := secretbox.Open(nil, payload[25:], &nonce, &key); ok {
+			return open, nil
+		}
 	}
-	if payload[0] != 1 {
-		return nil, errors.New("unsupported h1 blob format")
-	}
-	var nonce [24]byte
-	copy(nonce[:], payload[1:25])
-	open, ok := secretbox.Open(nil, payload[25:], &nonce, &key)
+	// RustDesk before 1.4.7 stored no nonce and used zeros. The app keeps such
+	// blobs until it saves the peer again.
+	open, ok := secretbox.Open(nil, payload, new([24]byte), &key)
 	if !ok {
 		return nil, errors.New("h1 blob decryption failed")
 	}
 	return open, nil
-}
-
-// machineUUID returns the platform machine identifier RustDesk uses to key
-// local secretbox encryption (hbb_common get_uuid), or nil if unavailable.
-// The result is used directly as a decryption key, so the helper is resolved by
-// absolute path and only on the platform that provides it: a PATH lookup would
-// let any writable PATH entry choose the key.
-func machineUUID() []byte {
-	return machineUUIDFor(runtime.GOOS, runIoreg, os.ReadFile)
 }
 
 func runIoreg() ([]byte, error) {

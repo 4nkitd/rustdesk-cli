@@ -30,6 +30,7 @@ func secretTestConfig(t *testing.T, password string) (string, []byte) {
 	path := filepath.Join(dir, "config.toml")
 	t.Setenv("HOME", dir)
 	t.Setenv("USERPROFILE", dir)
+	t.Setenv("APPDATA", dir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
 	t.Setenv("RDC_CONFIG", path)
 	t.Setenv("RDC_PASSWORD", "")
@@ -242,6 +243,7 @@ func TestAuthSetStdinAndValidation(t *testing.T) {
 	home := dir
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", home)
 	t.Setenv("RDC_CONFIG", filepath.Join(dir, "config.toml"))
 	out, err := runSecretCLI(t, "stdin-token\n", "auth", "set", "--stdin")
 	if err != nil {

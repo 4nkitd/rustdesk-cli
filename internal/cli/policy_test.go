@@ -24,6 +24,7 @@ func isolateCLITest(t *testing.T) string {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	for _, key := range []string{"RDC_POLICY", "RDC_AUDIT_LOG", "RDC_PASSWORD", "RDC_TOKEN", "RDC_OTP", "RDC_KEY", "RDC_SERVER"} {
 		t.Setenv(key, "")
 	}
