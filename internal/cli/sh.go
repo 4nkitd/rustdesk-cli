@@ -227,6 +227,7 @@ func runShInteractiveContext(ctx context.Context, opts hbb.DialOpts, disconnectK
 	defer ts.Close()
 	stop := context.AfterFunc(ctx, func() { ts.Close() })
 	defer stop()
+	defer prepareShOutput(os.Stdout)()
 	stdinFd := int(os.Stdin.Fd())
 	oldState, err := term.MakeRaw(stdinFd)
 	raw := err == nil
