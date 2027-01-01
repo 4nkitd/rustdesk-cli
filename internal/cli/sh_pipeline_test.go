@@ -21,6 +21,9 @@ import (
 
 const shPipelineInput = "sleep 1; echo expected; exit\n"
 
+// The size of the local terminal after the "resize" outcome changes it.
+const shPipelineCols, shPipelineRows = 60, 15
+
 // Piped input is data: the disconnect key's byte must reach the peer.
 func shPipelineInputFor(outcome string) string {
 	if outcome == "open stdin" {
@@ -185,6 +188,17 @@ func shPipelineMock(t *testing.T, outcome string, cancel context.CancelFunc) (hb
 					return fmt.Errorf("transport not closed after cancellation: %v", err)
 				}
 				return nil
+			}
+			if outcome == "resize" {
+				cancel()
+				if err := <-received; err != nil {
+					return err
+				}
+				if resize := next.GetTerminalAction().GetResize(); resize.GetTerminalId() != id || resize.GetCols() != shPipelineCols || resize.GetRows() != shPipelineRows {
+					return fmt.Errorf("unexpected resize: %v", next)
+				}
+				next = &pb.Message{}
+				go func() { received <- shPipelineRecv(sc, next) }()
 			}
 			if err := send(&pb.TerminalResponse{Union: &pb.TerminalResponse_Data{Data: &pb.TerminalData{TerminalId: id, Data: []byte("expected\r\n")}}}); err != nil {
 				return err
