@@ -28,6 +28,9 @@ func newConfigCmd() *cobra.Command {
 			if len(args) != 0 {
 				return usageErrorf("usage: rdcli config path")
 			}
+			if err := rejectTrustDeviceFlag(cmd); err != nil {
+				return err
+			}
 			if _, err := fmt.Fprintln(cmd.OutOrStdout(), config.Path()); err != nil {
 				return fmt.Errorf("config path: %w", err)
 			}
@@ -94,6 +97,9 @@ func inspectConfig() (configCheckResult, error) {
 func runConfigCheck(cmd *cobra.Command, args []string) error {
 	if len(args) != 0 {
 		return usageErrorf("usage: rdcli config check")
+	}
+	if err := rejectTrustDeviceFlag(cmd); err != nil {
+		return err
 	}
 	result, err := inspectConfig()
 	if err != nil {

@@ -12,17 +12,19 @@ The public RustDesk server requires a login token. `rdcli` gets one from:
 4. **The desktop GUI's stored login** (auto-detected from your RustDesk install)
 
 ```sh
-rdcli auth status        # show stored token/password presence metadata
+rdcli auth status        # show stored token/password/trusted-device presence metadata
 rdcli auth import-gui    # persist the desktop app's token into rdcli config
 rdcli auth set <token>   # set a token explicitly
-rdcli auth logout        # clear the stored token
+rdcli auth logout        # clear the stored token (keeps trusted-device credentials)
+rdcli auth trust <ref>   # enroll or re-enroll this device with a fresh OTP
+rdcli auth forget <ref>  # clear the local trusted-device credential
 ```
 
 With a token present, `rdcli` performs the full hbbs `KeyExchange` handshake (signed server key + NaCl box session) and sends the token as `PunchHoleRequest.token` — the same flow as the official client.
 
 Saved peer passwords work too: `rdcli` understands the desktop app's encrypted `00...` password blobs (decrypts them with the machine key like the GUI does) as well as plaintext passwords.
 
-Stored tokens are scoped to the configured rendezvous server; automatic GUI-token fallback applies only to the public server. `auth status` reports stored config/GUI token presence, not a live login check or the effective `--token`/`RDC_TOKEN` override. Its JSON schema is version 2 and contains only `logged_in`, optional `source`, and `password_set` metadata, with no token or session handle.
+Stored tokens are scoped to the configured rendezvous server; automatic GUI-token fallback applies only to the public server. `auth status` reports stored config/GUI token presence, not a live login check or the effective `--token`/`RDC_TOKEN` override. Its JSON schema is version 3 and contains only `logged_in`, optional `source`, `password_set`, and `trusted_devices` (peer count) metadata, with no tokens, scopes, or session handles. Plain output adds `trusted devices: N peer(s)` when any are saved.
 
 Tokens can be set from stdin without exposing them in argv or shell history:
 
@@ -30,7 +32,23 @@ Tokens can be set from stdin without exposing them in argv or shell history:
 printf '%s' "$TOKEN" | rdcli auth set --stdin
 ```
 
-For peer two-factor authentication, supply `--otp <code>` or `RDC_OTP`. The client sends one 6–8 digit code on the authenticated encrypted connection after a peer challenge. It does not save the code or enroll a trusted device. A rejected code requires a new connection with a fresh code. This is separate from the account login token and also applies to `info` and `doctor`.
+For peer two-factor authentication, supply `--otp <code>` or `RDC_OTP`. The client sends one 6–8 digit code on the authenticated encrypted connection after a peer challenge. The code is never saved; a rejected code requires a new connection with a fresh code. One OTP attempt is allowed per connection even though some hosts permit more. This is separate from the account login token and also applies to `info`, `doctor`, `status`, and `auth trust`.
+
+### Trusted-device v2
+
+RustDesk 1.5.1+ hosts with permanent-password primary authentication, 2FA, and trusted devices enabled can remember a trusted device after a successful TOTP challenge. Add `--trust-device` to a command that supplies a 2FA code (`--otp`/`RDC_OTP`) to request enrollment. The client advertises v2 support only on an authenticated encrypted connection with a verified server-signed peer identity key, sends `Auth2FA.trust_this_device=true` only when the host advertised v2 support, validates the returned 32-byte token, and stores it encrypted in config under `trusted_device_token` with a `trusted_device_scope` bound to the normalized rendezvous server and the verified peer identity key.
+
+```sh
+rdcli -c home-pc doctor --otp 012345 --trust-device   # enroll on any command
+rdcli auth trust home-pc --otp 012345                 # explicit enroll/re-enroll
+rdcli auth forget home-pc                             # local clear only
+```
+
+- Saved trusted-device tokens are reused automatically on later secured logins to the same scope (same normalized server and peer identity key), skipping 2FA when the host accepts them. Normal reuse does not rotate or replace the token. If the host rejects/revokes a stored token, a command without explicit opt-in never mutates config: it reports a fixed hint to supply a fresh `--otp`/`RDC_OTP` (OTP fallback still works), re-enroll with `--trust-device` or `rdcli auth trust <ref>`, or remove the local copy with `rdcli auth forget <ref>`. Only an explicit `--trust-device` attempt (or `rdcli auth forget`) clears the stale local entry, and that conditional clear only removes the exact rejected credential, never a newer same-scope token. Host-side expiry (default 90 days) and revocation remain enforced by the host.
+- `--trust-device` is rejected on direct-IP connections. Unsecured or unsigned connections never send trusted-device support or tokens, even with `--yes`; OTP and trusted-device enrollment still require an authenticated encrypted connection. A mismatched scope omits the stored token while still advertising support when eligible. `--trust-device` is also a usage error on local-only `status` and on commands that do not authenticate to a peer (including `connect`, `disconnect`, `auth status`/`import-gui`/`logout`/`set`/`forget`, `config`, `tag`, `devices`, `ping`, `version`, and non-dialing `session`/`job` client subcommands).
+- A peer that returns a normal password success without a 2FA challenge does not issue a token: `--trust-device` on normal commands prints a no-op note only when no stored token was used (not on token reuse), while `rdcli auth trust <ref>` reports an error. A successful enrollment must return a 32-byte token; missing, malformed, or unsolicited tokens fail the login safely. Requesting enrollment when the save callback is unavailable fails with the fixed save error rather than discarding the issued token.
+- `auth trust` requires RustDesk 1.5.1+ with permanent-password primary authentication, 2FA, and trusted devices enabled; a fresh OTP (`--otp`/`RDC_OTP`) and an authenticated encrypted connection with verified peer identity; and `config_write` policy plus target policy before dialing. It does not reuse the stored token, so the host must issue an OTP challenge and a new or replacement token. `auth forget` requires `config_write` and target policy, is local-only (does not contact the peer or revoke the peer-side grant, which remains until revoked or trusted-device settings change), and prints a reminder. `auth logout` and `disconnect` do not clear trusted-device credentials. Both `auth trust --json` and `auth forget --json` emit a version 1 object with `action`, `peer_id`, and `trusted_device_saved` (no token, blob, or scope).
+- Trusted-device tokens are encrypted at rest with the local machine UUID, so config files are not portable between machines. Invalid or tampered stored tokens are ignored with a note rather than failing config load/login. `rdcli` sends empty `hwid` and does not implement legacy trusted-device enrollment or migration. With explicit `--trust-device` (or `auth trust`), a host that does not support v2 or lacks permanent-password/2FA/trusted-device settings produces a fixed unsupported error before any OTP is sent; without that explicit opt-in, a rejected stored token falls back to OTP or the fixed re-enroll/forget hint.
 
 ## Commands
 
@@ -188,7 +206,7 @@ rdcli status home-pc
 rdcli -c home-pc status --json
 ```
 
-Print a read-only health snapshot: CLI version, config path and file state, desktop GUI login token presence, and peer count. With a peer ref it adds the configured name, tags, saved-password presence, `allow_insecure`, target kind (direct IP or RustDesk ID), reachability, and a probe result. It never prints passwords, tokens, or file contents.
+Print a read-only health snapshot: CLI version, config path and file state, desktop GUI login token presence, and peer count. With a peer ref it adds the configured name, tags, saved-password presence, saved trusted-device credential presence (`trusted_device_saved`, refreshed to the final config state after probe callbacks), `allow_insecure`, target kind (direct IP or RustDesk ID), reachability, and a probe result. It never prints passwords, tokens, scopes, or file contents. Status modifies no local or remote state unless `--trust-device` is explicitly passed (then `config_write` policy is enforced before dialing and the command may clear a rejected stored credential and enroll a replacement); without it, a rejected stored trusted-device credential is reported and hinted but not cleared from config. Other read-only commands (`info`, `doctor`, `bench`) similarly never clear stored credentials without `--trust-device`.
 
 Reachability uses a TCP connect for direct-IP targets and a rendezvous online query for RustDesk IDs, bounded by `--timeout`. When reachable and allowed by the resolved dial consent, it runs the same probe as `info`/`doctor`. An insecure direct peer without `--yes` or `allow_insecure = true` is reported as `probe: skipped` with a hint instead of failing, and policy denials fail before network access. Plain output is deterministic `key: value` lines followed by a `Hints:` block; `--json` emits one schema-version-1 object where `ok` reflects the health result. Exit 0 means the config is usable (state `ok` or `missing`) and, for a peer, it was reachable and the probe succeeded (a probe skipped only for missing direct-IP consent also exits 0); exit 1 means the config is unreadable, unusable, or fails to parse, or the peer is offline, unreachable, or the probe failed; exit 2 is a usage error. The probe makes no screenshot request, but its default desktop session may briefly activate capture on the peer like `info`/`doctor`. It does not test terminal, file, clipboard, screenshot, or tunnel permissions or modify local or remote state. Reachability, transport, and peer details are point-in-time observations, not guarantees.
 
@@ -297,6 +315,7 @@ Online check via the rendezvous server (exit 0 = online, 1 = offline).
 | `--password-stdin` | | Read peer password from stdin (one trailing newline removed) |
 | `--password-file <path>` | | Read peer password from a regular file (one trailing newline removed) |
 | `--otp <code>` | `RDC_OTP` | Peer 2FA code; never saved |
+| `--trust-device` | | Explicitly opt in to enrollment or clearing/re-enrolling a rejected stored credential during a 2FA challenge (requires an encrypted, verified connection; rejected on direct IP, local-only `status`, and non-dialing commands; requires `config_write` policy). Other commands never mutate trusted-device config. |
 | `--token <tok>` | `RDC_TOKEN` | Login token (falls back to config / GUI) |
 | `--server <host:port>` | `RDC_SERVER` | Rendezvous server (default: rs-ny.rustdesk.com:21116) |
 | `--key <key>` | `RDC_KEY` | Licence key for self-hosted servers |
@@ -324,7 +343,7 @@ Audit logs append JSONL records shaped `{"version":1,"time":"...","action":"..."
 
 ## JSON output
 
-Commands with structured output (`devices`, `devices search`, `tag ls`, `ping`, `status`, `bench`, `ls`, `cp`, `mkdir`/`rm`/`rename`, `screenshot`, `clipboard`, `info`/`doctor`, `exec`, `auth status`, `version`, `config check`) emit JSON on stdout with `--json`. `version --json` includes schema version, CLI version, Go version, OS, and architecture. `auth status` uses schema version 2 with credential-presence metadata only. Commands that route failures through the shared error path emit `{"version":1,"success":false,"error":"..."}` on stdout as well as the human message on stderr and a nonzero exit; command-specific failure schemas retain their operation/success/error fields. An offline `ping` is a normal probe result (exit 1) with no error object. `exec --json` emits its results object with `success:false` and aggregate exit 1 when any host fails. If writing JSON itself fails, output can be partial and the write error is reported on stderr.
+Commands with structured output (`devices`, `devices search`, `tag ls`, `ping`, `status`, `bench`, `ls`, `cp`, `mkdir`/`rm`/`rename`, `screenshot`, `clipboard`, `info`/`doctor`, `exec`, `auth status`, `auth trust`, `auth forget`, `version`, `config check`) emit JSON on stdout with `--json`. `version --json` includes schema version, CLI version, Go version, OS, and architecture. `auth status` uses schema version 3 with credential-presence metadata only (`logged_in`, optional `source`, `password_set`, `trusted_devices`; no tokens). `status` peer objects include `trusted_device_saved` as a boolean presence flag refreshed after probe callbacks. `auth trust`/`auth forget --json` emit a version 1 object with `action`, `peer_id`, and `trusted_device_saved`; neither includes tokens, encrypted blobs, or scopes. Commands that route failures through the shared error path emit `{"version":1,"success":false,"error":"..."}` on stdout as well as the human message on stderr and a nonzero exit; command-specific failure schemas retain their operation/success/error fields. An offline `ping` is a normal probe result (exit 1) with no error object. `exec --json` emits its results object with `success:false` and aggregate exit 1 when any host fails. If writing JSON itself fails, output can be partial and the write error is reported on stderr.
 
 One-shot `sh`, `session` and `job` also support `--json`. Interactive `sh` and `tunnel --once` are streams. `cp` progress and completion go to stderr.
 
@@ -356,6 +375,9 @@ api_password = ""
 [peers."1234567890"]
 password = "00AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
 name = "home-pc"
+# optional, set by authenticated trusted-device v2 enrollment
+# trusted_device_token = "00..."          # secretbox-encrypted 32-byte token (machine UUID key)
+# trusted_device_scope = "v2|<normalized server>|<sha256(peer identity key)>"
 
 [peers."192.0.2.10"]
 password = "your-password"
@@ -366,7 +388,7 @@ allow_insecure = true     # optional, default false; direct-IP peers only
 "1234567890" = ["windows", "prod"]
 ```
 
-`rdcli import-gui` populates peers from your desktop app automatically. A peer's name is the alias set in the app, or `username-hostname` without one. The config file is written with `0600` permissions. On load, rdcli requires a regular file at the config path (symlinks are rejected), caps it at 1 MiB, and on Unix rejects group/other permission bits with a `chmod 600` remediation; use `rdcli config check` to inspect it.
+`rdcli import-gui` populates peers from your desktop app automatically. A peer's name is the alias set in the app, or `username-hostname` without one. The config file is written with `0600` permissions. On load, rdcli requires a regular file at the config path (symlinks are rejected), caps it at 1 MiB, and on Unix rejects group/other permission bits with a `chmod 600` remediation; use `rdcli config check` to inspect it. Trusted-device token/scope keys are omitted when empty and are updated through a re-read/modify/save helper serialized in-process only; there is no cross-process lock, so concurrent rdcli processes can lose updates. Other config writers (`connect`, `disconnect`, `auth set`/`logout`, `tag`, `import-gui`) use load/save and are likewise not locked across processes. Saving replaces the file atomically with mode `0600` but rewrites the normalized known fields, dropping comments and unknown keys. Trusted-device tokens are encrypted with the local machine UUID, so copying the config does not carry a usable trusted-device credential to another machine.
 
 ### Insecure direct connections
 
@@ -395,6 +417,7 @@ Confirmed remote shell exit statuses are returned as-is, including 1 or 2. A she
 - Local timeouts and disconnects do not guarantee remote process cancellation. `exec` and `sh --command-timeout` bound waiting for completion, not remote execution. See the [secure remote-execution playbook](REMOTE_EXECUTION.md).
 - Windows client downloads and `tunnel --once` remain unsupported.
 - **Public server needs a login token** — same as the official client since RustDesk enabled mandatory login.
+- Trusted-device v2 support requires a RustDesk 1.5.1+ host with permanent-password login, 2FA, and trusted devices enabled. Direct-IP tokens are intentionally rejected by rdcli even though newer upstream clients allow a cleartext direct-IP exception. Legacy `hwid` enrollment/migration is not implemented. Local `auth forget` does not revoke the host-side grant, and tokens encrypted with the machine UUID are not portable across machines.
 - **Not affiliated with RustDesk.** An independent, clean-room-ish port of the wire protocol (see License).
 
 ## FAQ

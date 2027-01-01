@@ -33,6 +33,9 @@ func runPing(cmd *cobra.Command, args []string) (err error) {
 		err = finishAudit(cmd, started, AuditEvent{Action: "ping", PeerID: peerID, Server: getServerFlag(cmd)}, err)
 	}()
 	defer func() { err = emitJSONError(cmd, err) }()
+	if err := rejectTrustDeviceFlag(cmd); err != nil {
+		return err
+	}
 	peerID, _, remArgs, err := resolveTarget(cmd, args)
 	if err != nil {
 		return err

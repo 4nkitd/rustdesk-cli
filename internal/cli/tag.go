@@ -50,6 +50,9 @@ func runTagAdd(cmd *cobra.Command, args []string) (err error) {
 	if len(args) != 2 {
 		return usageErrorf("usage: rdcli tag add <id> <tag>")
 	}
+	if err := rejectTrustDeviceFlag(cmd); err != nil {
+		return err
+	}
 	if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
 		return err
 	}
@@ -94,6 +97,9 @@ func runTagRm(cmd *cobra.Command, args []string) (err error) {
 	}()
 	if len(args) != 2 {
 		return usageErrorf("usage: rdcli tag rm <id> <tag>")
+	}
+	if err := rejectTrustDeviceFlag(cmd); err != nil {
+		return err
 	}
 	if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
 		return err
@@ -154,6 +160,9 @@ func runTagLs(cmd *cobra.Command, args []string) (err error) {
 	}()
 	if len(args) > 1 {
 		return usageErrorf("usage: rdcli tag ls [id]")
+	}
+	if err := rejectTrustDeviceFlag(cmd); err != nil {
+		return err
 	}
 	cfg, err := config.Load()
 	if err != nil {

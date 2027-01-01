@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -41,6 +42,9 @@ func runConnect(cmd *cobra.Command, args []string) (err error) {
 	defer func() {
 		err = finishAudit(cmd, started, AuditEvent{Action: "connect", PeerID: peerID, Server: getServerFlag(cmd)}, err)
 	}()
+	if err := rejectTrustDeviceFlag(cmd); err != nil {
+		return err
+	}
 	if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
 		return err
 	}
@@ -118,6 +122,9 @@ func runDisconnect(cmd *cobra.Command, args []string) (err error) {
 	defer func() {
 		err = finishAudit(cmd, started, AuditEvent{Action: "disconnect", PeerID: peerID, Server: getServerFlag(cmd)}, err)
 	}()
+	if err := rejectTrustDeviceFlag(cmd); err != nil {
+		return err
+	}
 	if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
 		return err
 	}
@@ -172,7 +179,37 @@ func insecureConsent(cmd *cobra.Command, peerID string) (bool, error) {
 	return true, nil
 }
 
+func registerTrustedDeviceAuditSecrets(cmd *cobra.Command, token []byte) {
+	for _, form := range hbb.TrustedDeviceTokenSecretForms(token) {
+		registerAuditSecret(cmd, form)
+	}
+}
+
+func rejectTrustDeviceFlag(cmd *cobra.Command) error {
+	if !isTrustDeviceFlag(cmd) {
+		return nil
+	}
+	return usageErrorf("--trust-device requires a peer connection with authentication and is not supported by %s", cmd.CommandPath())
+}
+
+var errTrustedDeviceDirectUnsupported = hbb.NewTrustedDeviceError(
+	"trusted_device_unsupported",
+	"trusted-device enrollment requires an authenticated encrypted connection; --trust-device is not supported on direct-IP connections",
+)
+
 func dialOptsChecked(cmd *cobra.Command, peerID, password string, connType pb.ConnType) (hbb.DialOpts, error) {
+	return dialOptsFor(cmd, peerID, password, connType, isTrustDeviceFlag(cmd))
+}
+
+func dialOptsFor(cmd *cobra.Command, peerID, password string, connType pb.ConnType, trustDevice bool) (hbb.DialOpts, error) {
+	if trustDevice {
+		if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
+			return hbb.DialOpts{}, err
+		}
+		if (hbb.DialOpts{PeerID: peerID}).IsDirect() {
+			return hbb.DialOpts{}, errTrustedDeviceDirectUnsupported
+		}
+	}
 	insecure, err := insecureConsent(cmd, peerID)
 	if err != nil {
 		return hbb.DialOpts{}, err
@@ -180,19 +217,82 @@ func dialOptsChecked(cmd *cobra.Command, peerID, password string, connType pb.Co
 	if password == "" {
 		password = getPasswordFlag(cmd)
 	}
-	return hbb.DialOpts{
-		Server:     getServerFlag(cmd),
-		PeerID:     peerID,
-		Password:   password,
-		OTP:        getOTPFlag(cmd),
-		Key:        getKeyFlag(cmd),
-		Token:      getTokenFlag(cmd),
-		ForceRelay: isRelayFlag(cmd),
-		Yes:        insecure,
-		ConnType:   connType,
-		Timeout:    getTimeoutFlag(cmd),
-		Context:    cmd.Context(),
-	}, nil
+	cfg, err := config.Load()
+	if err != nil {
+		return hbb.DialOpts{}, fmt.Errorf("config: %w", err)
+	}
+	var trustedToken []byte
+	trustedScope := ""
+	storedBlob := ""
+	if stored, scope, ok := cfg.TrustedDevice(peerID); ok {
+		storedBlob = stored
+		registerAuditSecret(cmd, stored)
+		registerAuditSecret(cmd, scope)
+		if token, err := hbb.DecryptTrustedDeviceToken(stored); err == nil && len(token) == 32 {
+			trustedToken = token
+			trustedScope = scope
+			registerTrustedDeviceAuditSecrets(cmd, token)
+		} else {
+			fmt.Fprintln(cmd.ErrOrStderr(), "note: ignored unreadable saved trusted-device credential; re-enroll with --trust-device or rdcli auth trust")
+		}
+	}
+	opts := hbb.DialOpts{
+		Server:             getServerFlag(cmd),
+		PeerID:             peerID,
+		Password:           password,
+		OTP:                getOTPFlag(cmd),
+		Key:                getKeyFlag(cmd),
+		Token:              getTokenFlag(cmd),
+		ForceRelay:         isRelayFlag(cmd),
+		Yes:                insecure,
+		ConnType:           connType,
+		Timeout:            getTimeoutFlag(cmd),
+		Context:            cmd.Context(),
+		TrustDevice:        trustDevice,
+		TrustedDeviceToken: trustedToken,
+		TrustedDeviceScope: trustedScope,
+	}
+	if trustDevice {
+		opts.OnTrustedDeviceToken = func(token []byte, scope string) error {
+			registerTrustedDeviceAuditSecrets(cmd, token)
+			registerAuditSecret(cmd, scope)
+			encrypted, err := hbb.EncryptTrustedDeviceToken(token)
+			if err != nil {
+				return errors.New("could not store trusted-device credential")
+			}
+			registerAuditSecret(cmd, encrypted)
+			if err := config.Update(func(fresh *config.Config) error {
+				if current, _, ok := fresh.TrustedDevice(peerID); ok && current != storedBlob {
+					return errors.New("trusted-device credential changed concurrently")
+				}
+				fresh.SetTrustedDevice(peerID, encrypted, scope)
+				return nil
+			}); err != nil {
+				return errors.New("could not store trusted-device credential")
+			}
+			return nil
+		}
+		opts.OnTrustedDeviceSkipped = func() {
+			fmt.Fprintln(cmd.ErrOrStderr(), "note: peer did not require 2FA; no trusted-device credential was enrolled")
+		}
+	}
+	opts.OnTrustedDeviceRejected = func(rejectedScope string) error {
+		if !trustDevice {
+			fmt.Fprintln(cmd.ErrOrStderr(), "note: peer rejected the saved trusted-device credential; re-enroll with --trust-device or rdcli auth trust, or remove it with rdcli auth forget")
+			return nil
+		}
+		if storedBlob == "" {
+			return nil
+		}
+		if err := config.Update(func(fresh *config.Config) error {
+			fresh.ClearTrustedDeviceIf(peerID, storedBlob, rejectedScope)
+			return nil
+		}); err != nil {
+			return errors.New("could not clear stale trusted-device credential")
+		}
+		return nil
+	}
+	return opts, nil
 }
 
 func dialOpts(cmd *cobra.Command, peerID, password string, connType pb.ConnType) hbb.DialOpts {

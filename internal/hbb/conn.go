@@ -54,6 +54,13 @@ type DialOpts struct {
 	ConnType   pb.ConnType
 	Timeout    time.Duration
 	Context    context.Context
+
+	TrustDevice             bool
+	TrustedDeviceToken      []byte
+	TrustedDeviceScope      string
+	OnTrustedDeviceToken    func(token []byte, scope string) error
+	OnTrustedDeviceRejected func(scope string) error
+	OnTrustedDeviceSkipped  func()
 }
 
 type punchResult struct {
@@ -67,15 +74,17 @@ type punchResult struct {
 }
 
 type Conn struct {
-	sc         *SecureConn
-	opts       DialOpts
-	peerID     string
-	direct     bool
-	peerInfo   *pb.PeerInfo
-	otpSent    bool
-	peerErrors peerErrorState
-	ctxOnce    sync.Once
-	stopCtx    func()
+	sc              *SecureConn
+	opts            DialOpts
+	peerID          string
+	direct          bool
+	peerInfo        *pb.PeerInfo
+	otpSent         bool
+	peerErrors      peerErrorState
+	peerIdentityKey []byte
+	trustedDevice   trustedDeviceLoginState
+	ctxOnce         sync.Once
+	stopCtx         func()
 }
 
 func normalizeContext(ctx context.Context) context.Context {
@@ -594,7 +603,7 @@ func Connect(opts DialOpts) (*Conn, error) {
 		} else if ctx.Err() != nil {
 			return nil, ctx.Err()
 		} else {
-			debugf("hbb debug: direct punch failed: %s\n", sanitizePeerText(dErr.Error(), opts.Password, opts.Token, opts.Key, opts.OTP))
+			debugf("hbb debug: direct punch failed: %s\n", sanitizePeerText(dErr.Error(), dialSecretForms(opts)...))
 		}
 	}
 
@@ -664,6 +673,12 @@ func isDirectIP(peer string) bool {
 // caller must set Yes to accept the insecure connection.
 func connectDirect(opts DialOpts, timeout time.Duration) (*Conn, error) {
 	ctx := normalizeContext(opts.Context)
+	if opts.TrustDevice {
+		return nil, newTrustedDeviceError(
+			"trusted_device_unsupported",
+			"hbb: trusted-device enrollment is not supported on unsecured direct-IP connections",
+		)
+	}
 	if !opts.Yes {
 		return nil, errors.New("insecure direct connection to " + opts.PeerID + " requires --yes, or allow_insecure = true for this peer in the config")
 	}
@@ -775,6 +790,7 @@ func (c *Conn) secureHandshake(signedIDPk []byte, key string) error {
 		return contextError(ctx, err)
 	}
 	c.sc.SetKey(key32)
+	c.peerIdentityKey = append([]byte(nil), peerSignPk...)
 	debugf("hbb debug: public key sent, session key set\n")
 	return nil
 }
@@ -941,7 +957,13 @@ func (c *Conn) Login(kind LoginKind, spec LoginSpec) (*pb.PeerInfo, error) {
 		return nil, err
 	}
 	c.capturePeerSecrets()
-	defer func() { c.opts.OTP = "" }()
+	defer func() {
+		c.clearTrustedDeviceToken()
+		c.opts.OTP = ""
+	}()
+	if err := c.beginTrustedDeviceLogin(); err != nil {
+		return nil, err
+	}
 	timeout := c.opts.Timeout
 	if timeout <= 0 {
 		timeout = 10 * time.Second
@@ -974,6 +996,7 @@ func (c *Conn) Login(kind LoginKind, spec LoginSpec) (*pb.PeerInfo, error) {
 			if c.opts.Password != "" {
 				lr.Password = hashPassword(c.opts.Password, hash.GetSalt(), hash.GetChallenge())
 			}
+			c.applyTrustedDeviceLoginRequest(lr)
 			switch kind {
 			case LoginFileTransfer:
 				lr.Union = &pb.LoginRequest_FileTransfer{
@@ -997,6 +1020,7 @@ func (c *Conn) Login(kind LoginKind, spec LoginSpec) (*pb.PeerInfo, error) {
 			if !loginSent {
 				return nil, errors.New("hbb: login response before login challenge")
 			}
+			c.noteTrustedDeviceResponse(lr)
 			if errMsg := lr.GetError(); errMsg != "" {
 				if err := c.HandleLoginError(errMsg); err != nil {
 					return nil, err
@@ -1006,6 +1030,9 @@ func (c *Conn) Login(kind LoginKind, spec LoginSpec) (*pb.PeerInfo, error) {
 			pi := lr.GetPeerInfo()
 			if pi == nil {
 				return nil, errors.New("empty peer info in login response")
+			}
+			if err := c.finishTrustedDeviceLogin(); err != nil {
+				return nil, err
 			}
 			if err := c.sc.SetDeadline(time.Time{}); err != nil {
 				return nil, contextError(ctx, err)
@@ -1037,26 +1064,11 @@ func (c *Conn) HandleLoginError(message string) error {
 	c.capturePeerSecrets()
 	otp := c.opts.OTP
 	c.opts.OTP = ""
+	c.trustedDevice.responseToken = nil
+	if handled, err := c.trustedDeviceHandleLoginError(message, otp); handled {
+		return err
+	}
 	switch message {
-	case "2FA Required":
-		if c.otpSent {
-			return errors.New("hbb: repeated peer 2FA challenge; code will not be resent")
-		}
-		if otp == "" {
-			return errors.New("hbb: peer 2FA required; supply --otp or RDC_OTP")
-		}
-		if !c.sc.IsSecured() {
-			return errors.New("hbb: peer 2FA requires an authenticated encrypted connection; --yes cannot allow sending a code")
-		}
-		if len(otp) < 6 || len(otp) > 8 || strings.IndexFunc(otp, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
-			return errors.New("hbb: peer 2FA code must contain 6 to 8 ASCII digits")
-		}
-		c.otpSent = true
-		return contextError(c.context(), c.sendMessage(&pb.Message{
-			Union: &pb.Message_Auth_2Fa{Auth_2Fa: &pb.Auth2FA{Code: otp}},
-		}))
-	case "Wrong 2FA Code":
-		return errors.New("hbb: peer rejected 2FA code; reconnect with a fresh --otp or RDC_OTP")
 	case "Wrong Password":
 		return errors.New("hbb: Wrong Password")
 	case "Empty Password":

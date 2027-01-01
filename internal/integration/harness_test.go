@@ -307,6 +307,9 @@ func platformFixture(t *testing.T, platform, version string, connType pb.ConnTyp
 		if login == nil || !bytes.Equal(login.GetPassword(), proof[:]) {
 			return errors.New("missing fixture password proof")
 		}
+		if !login.GetTrustedDeviceV2Supported() || len(login.GetTrustedDeviceV2Token()) != 0 || len(login.GetHwid()) != 0 {
+			return errors.New("secure fixture login did not advertise trusted-device v2 support safely")
+		}
 		if connType == pb.ConnType_TERMINAL {
 			if login.GetTerminal() == nil {
 				return errors.New("expected terminal login")

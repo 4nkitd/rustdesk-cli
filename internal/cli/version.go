@@ -23,6 +23,9 @@ func newVersionCmd() *cobra.Command {
 		Use:   "version",
 		Short: "print version",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := rejectTrustDeviceFlag(cmd); err != nil {
+				return err
+			}
 			out := cmd.OutOrStdout()
 			if isJSONFlag(cmd) {
 				if err := json.NewEncoder(out).Encode(versionJSON{

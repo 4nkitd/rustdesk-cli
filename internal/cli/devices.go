@@ -57,6 +57,9 @@ func runDevices(cmd *cobra.Command, args []string) (err error) {
 	if len(args) != 0 {
 		return usageErrorf("usage: rdcli devices [--tag <tag>] [--online] [--json]")
 	}
+	if err := rejectTrustDeviceFlag(cmd); err != nil {
+		return err
+	}
 	tagFilter, _ := cmd.Flags().GetString("tag")
 	onlineOnly, _ := cmd.Flags().GetBool("online")
 
@@ -78,6 +81,9 @@ func runDevicesSearch(cmd *cobra.Command, args []string) (err error) {
 	defer func() { err = emitJSONError(cmd, err) }()
 	if len(args) != 1 {
 		return usageErrorf("usage: rdcli devices search <query> [--json]")
+	}
+	if err := rejectTrustDeviceFlag(cmd); err != nil {
+		return err
 	}
 	devs, err := listDevices(cmd, args[0], "", false)
 	if err != nil {

@@ -84,7 +84,7 @@ func TestAuthStatusSafetyOutput(t *testing.T) {
 			if err := json.Unmarshal([]byte(out), &got); err != nil {
 				t.Fatalf("invalid JSON: %v", err)
 			}
-			want := map[string]any{"version": float64(2), "logged_in": tc.source != "", "password_set": tc.password}
+			want := map[string]any{"version": float64(3), "logged_in": tc.source != "", "password_set": tc.password, "trusted_devices": float64(0)}
 			if tc.source != "" {
 				want["source"] = tc.source
 			}

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // MaxConfigBytes caps how large an existing config file may be before Load or
@@ -20,6 +21,10 @@ type Peer struct {
 	// AllowInsecure accepts unencrypted connections to this peer when its ID is
 	// a direct IP address.
 	AllowInsecure bool
+	// TrustedDeviceToken is an encrypted 32-byte v2 trusted-device credential.
+	TrustedDeviceToken string
+	// TrustedDeviceScope binds the credential to one server and peer identity.
+	TrustedDeviceScope string
 }
 
 type Config struct {
@@ -141,16 +146,21 @@ func (c *Config) parse(data []byte) error {
 		case strings.HasPrefix(section, "peer:"):
 			id := strings.TrimPrefix(section, "peer:")
 			p := c.Peers[id]
-			if key == "password" {
+			switch key {
+			case "password":
 				p.Password = parseString(value)
-			} else if key == "name" {
+			case "name":
 				p.Name = parseString(value)
-			} else if key == "allow_insecure" {
+			case "allow_insecure":
 				allow, err := parseBool(value)
 				if err != nil {
 					return fmt.Errorf("peer %q: allow_insecure: %w", id, err)
 				}
 				p.AllowInsecure = allow
+			case "trusted_device_token":
+				p.TrustedDeviceToken = parseString(value)
+			case "trusted_device_scope":
+				p.TrustedDeviceScope = parseString(value)
 			}
 			c.Peers[id] = p
 		default:
@@ -211,6 +221,16 @@ func (c *Config) Save() error {
 		}
 		if p.AllowInsecure {
 			b.WriteString("allow_insecure = true\n")
+		}
+		if p.TrustedDeviceToken != "" {
+			b.WriteString("trusted_device_token = ")
+			b.WriteString(quote(p.TrustedDeviceToken))
+			b.WriteByte('\n')
+		}
+		if p.TrustedDeviceScope != "" {
+			b.WriteString("trusted_device_scope = ")
+			b.WriteString(quote(p.TrustedDeviceScope))
+			b.WriteByte('\n')
 		}
 	}
 
@@ -326,6 +346,65 @@ func (c *Config) SetPeersPassword(id, pw string) {
 
 func (c *Config) SetAccessToken(token string) {
 	c.AccessToken = token
+}
+
+func (c *Config) SetTrustedDevice(id, token, scope string) {
+	p := c.Peers[id]
+	p.TrustedDeviceToken = token
+	p.TrustedDeviceScope = scope
+	c.Peers[id] = p
+}
+
+func (c *Config) ClearTrustedDevice(id string) bool {
+	p, ok := c.Peers[id]
+	if !ok || (p.TrustedDeviceToken == "" && p.TrustedDeviceScope == "") {
+		return false
+	}
+	p.TrustedDeviceToken = ""
+	p.TrustedDeviceScope = ""
+	c.Peers[id] = p
+	return true
+}
+
+// ClearTrustedDeviceIf clears a trusted-device entry only when its stored token
+// and scope still match the rejected credential.
+func (c *Config) ClearTrustedDeviceIf(id, token, scope string) bool {
+	p, ok := c.Peers[id]
+	if !ok || token == "" || p.TrustedDeviceToken != token || p.TrustedDeviceScope != scope {
+		return false
+	}
+	p.TrustedDeviceToken = ""
+	p.TrustedDeviceScope = ""
+	c.Peers[id] = p
+	return true
+}
+
+func (c *Config) TrustedDevice(id string) (token, scope string, ok bool) {
+	p, exists := c.Peers[id]
+	if !exists || p.TrustedDeviceToken == "" {
+		return "", "", false
+	}
+	return p.TrustedDeviceToken, p.TrustedDeviceScope, true
+}
+
+var configUpdateMu sync.Mutex
+
+// Update reloads the config under an in-process lock, applies fn, and replaces
+// the config file atomically. It serializes concurrent Update callers in this
+// process only; there is no cross-process lock, so separate processes can still
+// lose updates. Save rewrites the normalized file and drops comments and
+// unknown keys.
+func Update(fn func(*Config) error) error {
+	configUpdateMu.Lock()
+	defer configUpdateMu.Unlock()
+	cfg, err := Load()
+	if err != nil {
+		return err
+	}
+	if err := fn(cfg); err != nil {
+		return err
+	}
+	return cfg.Save()
 }
 
 // GUIAccessToken returns the access token stored by the RustDesk desktop app

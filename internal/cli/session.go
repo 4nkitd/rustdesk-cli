@@ -166,7 +166,7 @@ func runSessionClient(cmd *cobra.Command, args []string) (err error) {
 			err = emitJSONError(cmd, err)
 		}
 	}()
-	for _, name := range []string{"password", "password-stdin", "password-file", "otp", "key", "token", "relay"} {
+	for _, name := range []string{"password", "password-stdin", "password-file", "otp", "trust-device", "key", "token", "relay"} {
 		if cmd.Flags().Changed(name) {
 			return usageErrorf("--%s applies only to session open", name)
 		}

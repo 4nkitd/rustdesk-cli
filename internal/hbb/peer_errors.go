@@ -11,7 +11,7 @@ import (
 type peerErrorState struct {
 	mu       sync.Mutex
 	captured bool
-	secrets  [4]string
+	secrets  []string
 }
 
 func peerTextWithoutControls(text string) string {
@@ -23,22 +23,51 @@ func peerTextWithoutControls(text string) string {
 	}, text)
 }
 
-func (c *Conn) capturePeerSecrets() [4]string {
+func (c *Conn) capturePeerSecrets() []string {
 	c.peerErrors.mu.Lock()
 	defer c.peerErrors.mu.Unlock()
-	if !c.peerErrors.captured {
-		c.peerErrors.secrets = [4]string{c.opts.Password, c.opts.Token, c.opts.Key, c.opts.OTP}
-		for i, value := range c.peerErrors.secrets {
-			c.peerErrors.secrets[i] = peerTextWithoutControls(value)
-		}
-		c.peerErrors.captured = true
-	}
+	c.capturePeerSecretsLocked()
 	return c.peerErrors.secrets
+}
+
+func (c *Conn) capturePeerSecretsLocked() {
+	if c.peerErrors.captured {
+		return
+	}
+	c.peerErrors.secrets = dialSecretForms(c.opts)
+	for i, value := range c.peerErrors.secrets {
+		c.peerErrors.secrets[i] = peerTextWithoutControls(value)
+	}
+	c.peerErrors.captured = true
+}
+
+func (c *Conn) addPeerSecretToken(token []byte) {
+	if len(token) != trustedDeviceTokenBytes {
+		return
+	}
+	c.peerErrors.mu.Lock()
+	defer c.peerErrors.mu.Unlock()
+	c.capturePeerSecretsLocked()
+	seen := make(map[string]struct{}, len(c.peerErrors.secrets)+4)
+	for _, existing := range c.peerErrors.secrets {
+		seen[existing] = struct{}{}
+	}
+	for _, form := range trustedDeviceTokenSecretForms(token) {
+		form = peerTextWithoutControls(form)
+		if form == "" {
+			continue
+		}
+		if _, ok := seen[form]; ok {
+			continue
+		}
+		seen[form] = struct{}{}
+		c.peerErrors.secrets = append(c.peerErrors.secrets, form)
+	}
 }
 
 func (c *Conn) PeerText(text string) string {
 	secrets := c.capturePeerSecrets()
-	return sanitizePeerText(text, secrets[:]...)
+	return sanitizePeerText(text, secrets...)
 }
 
 // sanitizePeerText is PeerText for text that arrives before a Conn exists,
@@ -71,7 +100,7 @@ func sanitizePeerText(text string, secrets ...string) string {
 
 func (c *Conn) PeerError(text string) error {
 	secrets := c.capturePeerSecrets()
-	return peerReason(text, secrets[:]...)
+	return peerReason(text, secrets...)
 }
 
 // peerReason is sanitizePeerText for text that becomes an error on its own. A

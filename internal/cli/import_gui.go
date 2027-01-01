@@ -35,6 +35,9 @@ func runImport(cmd *cobra.Command, args []string) (err error) {
 	if len(args) != 0 {
 		return usageErrorf("usage: rdcli import-gui [--source <path>] [--force]")
 	}
+	if err := rejectTrustDeviceFlag(cmd); err != nil {
+		return err
+	}
 	if err := enforcePolicyOperation(cmd, "config_write"); err != nil {
 		return err
 	}

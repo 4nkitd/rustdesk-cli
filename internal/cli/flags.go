@@ -22,6 +22,7 @@ func registerCommonFlags(cmd *cobra.Command) {
 	cmd.PersistentFlags().Bool("password-stdin", false, "read peer password from standard input (a single trailing newline is removed)")
 	cmd.PersistentFlags().String("password-file", "", "read peer password from a regular file (a single trailing newline is removed)")
 	cmd.PersistentFlags().String("otp", "", "one-time code for peer 2FA (env: RDC_OTP; never saved)")
+	cmd.PersistentFlags().Bool("trust-device", false, "enroll this device for trusted-device login during a 2FA challenge (requires an encrypted, verified connection)")
 	cmd.PersistentFlags().String("server", "", "rendezvous server override (env: RDC_SERVER)")
 	cmd.PersistentFlags().String("key", "", "licence key for self-hosted server (env: RDC_KEY)")
 	cmd.PersistentFlags().String("token", "", "login token (env: RDC_TOKEN)")
@@ -367,5 +368,10 @@ func isRelayFlag(cmd *cobra.Command) bool {
 
 func isYesFlag(cmd *cobra.Command) bool {
 	val, err := strconv.ParseBool(commonFlagString(cmd, "yes"))
+	return err == nil && val
+}
+
+func isTrustDeviceFlag(cmd *cobra.Command) bool {
+	val, err := strconv.ParseBool(commonFlagString(cmd, "trust-device"))
 	return err == nil && val
 }

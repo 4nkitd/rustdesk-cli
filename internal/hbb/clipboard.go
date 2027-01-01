@@ -53,7 +53,13 @@ func (c *Clipboard) begin() error {
 }
 
 func (c *Clipboard) login() error {
-	defer func() { c.conn.opts.OTP = "" }()
+	defer func() {
+		c.conn.clearTrustedDeviceToken()
+		c.conn.opts.OTP = ""
+	}()
+	if err := c.conn.beginTrustedDeviceLogin(); err != nil {
+		return err
+	}
 	loginSent := false
 	for received := 0; received < 128; received++ {
 		msg, err := c.recv()
@@ -64,6 +70,7 @@ func (c *Clipboard) login() error {
 			if !loginSent {
 				return errors.New("hbb: login response before login challenge")
 			}
+			c.conn.noteTrustedDeviceResponse(lr)
 			if message := lr.GetError(); message != "" {
 				if err := c.conn.HandleLoginError(message); err != nil {
 					return err
@@ -90,6 +97,7 @@ func (c *Clipboard) login() error {
 			if c.conn.opts.Password != "" {
 				lr.Password = hashPassword(c.conn.opts.Password, u.Hash.GetSalt(), u.Hash.GetChallenge())
 			}
+			c.conn.applyTrustedDeviceLoginRequest(lr)
 			if err := c.conn.Send(&pb.Message{Union: &pb.Message_LoginRequest{LoginRequest: lr}}); err != nil {
 				return err
 			}
@@ -100,6 +108,9 @@ func (c *Clipboard) login() error {
 			pi := u.LoginResponse.GetPeerInfo()
 			if pi == nil {
 				return errors.New("empty peer info in login response")
+			}
+			if err := c.conn.finishTrustedDeviceLogin(); err != nil {
+				return err
 			}
 			c.conn.peerInfo = pi
 			if sessions := pi.GetWindowsSessions(); sessions != nil {

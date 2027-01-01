@@ -250,6 +250,8 @@ func auditSecrets(cmd *cobra.Command) []string {
 		add(cfg.APIPassword)
 		for _, peer := range cfg.Peers {
 			add(peer.Password)
+			add(peer.TrustedDeviceToken)
+			add(peer.TrustedDeviceScope)
 		}
 	}
 	add(config.GUIAccessToken())

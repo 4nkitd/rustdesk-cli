@@ -77,7 +77,11 @@ func probeWithConnector(opts DialOpts, connect func(DialOpts) (*Conn, error)) (r
 	opts.ConnType = pb.ConnType_DEFAULT_CONN
 	c, err := connect(opts)
 	if err != nil {
-		fail("connect", diagnosticErrorCode(err), "connection or secure handshake failed")
+		if code := trustedDeviceErrorCode(err); code != "" {
+			fail("connect", code, diagnosticTrustedDeviceMessage(err, code))
+		} else {
+			fail("connect", diagnosticErrorCode(err), "connection or secure handshake failed")
+		}
 		return
 	}
 	defer c.Close()
@@ -95,10 +99,18 @@ func probeWithConnector(opts DialOpts, connect func(DialOpts) (*Conn, error)) (r
 	}
 	if err := c.diagnosticLogin(&result, opts); err != nil {
 		var de *DiagnosticError
-		if errors.As(err, &de) {
+		switch {
+		case errors.As(err, &de):
 			result.Error = de
-		} else {
-			fail("authenticate", diagnosticErrorCode(err), "authentication exchange failed")
+		case trustedDeviceErrorCode(err) != "":
+			code := trustedDeviceErrorCode(err)
+			result.Error = &DiagnosticError{Stage: "authenticate", Code: code, Message: diagnosticTrustedDeviceMessage(err, code)}
+		default:
+			if code, message, ok := rateLimitDiagnostic(err); ok {
+				result.Error = &DiagnosticError{Stage: "authenticate", Code: code, Message: message}
+			} else {
+				fail("authenticate", diagnosticErrorCode(err), "authentication exchange failed")
+			}
 		}
 		return
 	}
@@ -122,11 +134,33 @@ func probeWithConnector(opts DialOpts, connect func(DialOpts) (*Conn, error)) (r
 }
 
 func diagnosticErrorCode(err error) string {
+	if code := trustedDeviceErrorCode(err); code != "" {
+		return code
+	}
+	if code, _, ok := rateLimitDiagnostic(err); ok {
+		return code
+	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
 		return "timeout"
 	}
 	return "failed"
+}
+
+func diagnosticTrustedDeviceMessage(err error, code string) string {
+	message := strings.TrimSpace(strings.TrimPrefix(err.Error(), "hbb: "))
+	if message == "" {
+		return trustedDeviceDiagnosticMessage(code)
+	}
+	return message
+}
+
+func diagnosticTrustedDeviceError(err error) *DiagnosticError {
+	code := trustedDeviceErrorCode(err)
+	if code == "" {
+		code = "failed"
+	}
+	return &DiagnosticError{Stage: "authenticate", Code: code, Message: diagnosticTrustedDeviceMessage(err, code)}
 }
 
 func diagnosticRecv(c *Conn) (*pb.Message, error) {
@@ -142,7 +176,20 @@ func diagnosticRecv(c *Conn) (*pb.Message, error) {
 }
 
 func (c *Conn) diagnosticLogin(result *Diagnostics, opts DialOpts) error {
-	defer func() { c.opts.OTP = "" }()
+	defer func() {
+		c.clearTrustedDeviceToken()
+		c.opts.OTP = ""
+	}()
+	c.opts.TrustDevice = opts.TrustDevice
+	c.opts.TrustedDeviceToken = opts.TrustedDeviceToken
+	c.opts.TrustedDeviceScope = opts.TrustedDeviceScope
+	c.opts.OnTrustedDeviceToken = opts.OnTrustedDeviceToken
+	c.opts.OnTrustedDeviceRejected = opts.OnTrustedDeviceRejected
+	c.opts.OnTrustedDeviceSkipped = opts.OnTrustedDeviceSkipped
+	c.opts.OTP = opts.OTP
+	if err := c.beginTrustedDeviceLogin(); err != nil {
+		return diagnosticTrustedDeviceError(err)
+	}
 	sentLogin := false
 	for {
 		msg, err := diagnosticRecv(c)
@@ -167,6 +214,7 @@ func (c *Conn) diagnosticLogin(result *Diagnostics, opts DialOpts) error {
 			if opts.Password != "" {
 				lr.Password = hashPassword(opts.Password, u.Hash.GetSalt(), u.Hash.GetChallenge())
 			}
+			c.applyTrustedDeviceLoginRequest(lr)
 			if err := c.Send(&pb.Message{Union: &pb.Message_LoginRequest{LoginRequest: lr}}); err != nil {
 				return err
 			}
@@ -175,10 +223,17 @@ func (c *Conn) diagnosticLogin(result *Diagnostics, opts DialOpts) error {
 			if !sentLogin {
 				return &DiagnosticError{"authenticate", "unexpected_response", "peer replied before a login request"}
 			}
+			c.noteTrustedDeviceResponse(u.LoginResponse)
 			if message := u.LoginResponse.GetError(); message != "" {
 				if err := c.HandleLoginError(message); err != nil {
 					if diagnosticErrorCode(err) == "timeout" {
 						return &DiagnosticError{"authenticate", "timeout", "authentication exchange timed out"}
+					}
+					if trustedDeviceErrorCode(err) != "" {
+						return diagnosticTrustedDeviceError(err)
+					}
+					if code, rateMessage, ok := rateLimitDiagnostic(err); ok {
+						return &DiagnosticError{"authenticate", code, rateMessage}
 					}
 					switch message {
 					case "2FA Required":
@@ -187,7 +242,7 @@ func (c *Conn) diagnosticLogin(result *Diagnostics, opts DialOpts) error {
 						}
 						return &DiagnosticError{"authenticate", "otp_failed", "two-factor authentication failed"}
 					case "Wrong 2FA Code":
-						return &DiagnosticError{"authenticate", "otp_rejected", "peer rejected the two-factor authentication code"}
+						return &DiagnosticError{"authenticate", "otp_rejected", "peer rejected 2FA code; reconnect with a fresh --otp or RDC_OTP, and add --trust-device to retry trusted-device enrollment"}
 					default:
 						return &DiagnosticError{"authenticate", "login_rejected", "peer rejected the login request"}
 					}
@@ -198,10 +253,15 @@ func (c *Conn) diagnosticLogin(result *Diagnostics, opts DialOpts) error {
 			if pi == nil {
 				return &DiagnosticError{"authenticate", "missing_peer_info", "login response contained no peer information"}
 			}
+			issuedToken := append([]byte(nil), c.trustedDevice.responseToken...)
+			if err := c.finishTrustedDeviceLogin(); err != nil {
+				return diagnosticTrustedDeviceError(err)
+			}
 			c.peerInfo = pi
 			result.Peer = &DiagnosticPeer{
-				Version: diagnosticText(pi.GetVersion(), opts), Platform: diagnosticText(pi.GetPlatform(), opts),
-				Hostname: diagnosticText(pi.GetHostname(), opts),
+				Version:  diagnosticTextExtra(pi.GetVersion(), opts, issuedToken),
+				Platform: diagnosticTextExtra(pi.GetPlatform(), opts, issuedToken),
+				Hostname: diagnosticTextExtra(pi.GetHostname(), opts, issuedToken),
 			}
 			if f := pi.GetFeatures(); f != nil {
 				for name, advertised := range map[string]bool{"privacy_mode": f.GetPrivacyMode(), "terminal": f.GetTerminal()} {
@@ -246,6 +306,10 @@ func observeDiagnosticPermission(result *Diagnostics, msg *pb.Message) {
 var diagnosticUUID = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[0-9a-f]{32}\b`)
 
 func diagnosticText(value string, opts DialOpts) *string {
+	return diagnosticTextExtra(value, opts)
+}
+
+func diagnosticTextExtra(value string, opts DialOpts, extraTokens ...[]byte) *string {
 	if value == "" {
 		return nil
 	}
@@ -258,7 +322,10 @@ func diagnosticText(value string, opts DialOpts) *string {
 		}, s)
 	}
 	value = clean(value)
-	secrets := []string{opts.Password, opts.Token, opts.Key, opts.OTP}
+	secrets := dialSecretForms(opts)
+	for _, token := range extraTokens {
+		secrets = append(secrets, trustedDeviceTokenSecretForms(token)...)
+	}
 	for _, secret := range secrets {
 		secret = clean(secret)
 		if secret != "" {

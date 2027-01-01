@@ -195,7 +195,7 @@ func benchWrap(opts DialOpts, op string, err error) error {
 	if errors.As(err, &ne) && ne.Timeout() {
 		return fmt.Errorf("bench: %s: %w", op, context.DeadlineExceeded)
 	}
-	text := strings.TrimSpace(sanitizePeerText(err.Error(), opts.Password, opts.Token, opts.Key, opts.OTP))
+	text := strings.TrimSpace(sanitizePeerText(err.Error(), dialSecretForms(opts)...))
 	if text == "" {
 		text = "failed"
 	}

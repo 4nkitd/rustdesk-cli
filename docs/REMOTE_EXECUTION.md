@@ -12,7 +12,7 @@ Operational guide for running commands and files on RustDesk peers with `rdcli`.
 
 Use a dedicated OS account and dedicated `HOME` for automation, separate from personal desktop/GUI profiles. Restrict the home/config directory to `0700` and files to `0600`.
 
-- Config `~/.config/rdcli/config.toml` is loaded only as a regular file owned with no group/other bits (Unix; `chmod 600`). Symlinks, non-regular files, and permissive modes are refused. Treat it as a credential file, not an encrypted vault.
+- Config `~/.config/rdcli/config.toml` is loaded only as a regular file owned with no group/other bits (Unix; `chmod 600`). Symlinks, non-regular files, and permissive modes are refused. Treat it as a credential file, not an encrypted vault. Trusted-device v2 tokens inside it are encrypted with the local machine UUID (not portable) and can skip 2FA when accepted by the matching host; local `auth forget` clears only the local copy. Config updates are serialized in-process only (no cross-process lock), and saving drops comments/unknown keys.
 - Policy and audit files: keep policy at `0600` in a `0700` directory. New audit logs are created `0600`; existing logs must also be private (group/other permission bits are refused with a `chmod 600` remediation), and symlinks/non-regular paths are refused. Use dedicated paths such as `/var/lib/rdcli-deploy/policy.json` and `/var/lib/rdcli-deploy/audit.jsonl`.
 - SSH keys, `known_hosts`, and job directories: `0600`/`0700`, owned by the deploy account; never shared or world-writable.
 - Clear inherited `RDC_*` variables (`RDC_PASSWORD`, `RDC_TOKEN`, `RDC_OTP`, `RDC_SERVER`, `RDC_KEY`, `RDC_CONFIG`, `RDC_POLICY`, `RDC_AUDIT_LOG`) before running automation, or start from a clean environment:
@@ -27,7 +27,7 @@ env -u RDC_PASSWORD -u RDC_TOKEN -u RDC_OTP -u RDC_SERVER -u RDC_KEY \
 Or use `env -i HOME=/var/lib/rdcli-deploy PATH=/usr/local/bin:/usr/bin:/bin ...` and pass explicit flags. Prefer explicit `--policy`/`--audit-log` over relying on inherited environment.
 
 - **No secrets in argv or `ProxyCommand`.** Arguments can appear in process listings, shell history, and traces. Use protected config, `--password-file`, `connect --password-stdin`, `auth set --stdin`, or a controlled environment variable for one invocation. Do not combine `--password-stdin` with `sh --stdin`; both consume local standard input.
-- **OTP is per connection.** `--otp`/`RDC_OTP` sends one 6–8 digit code after a 2FA challenge on that encrypted connection; it is never saved. A rejected code requires a new connection with a fresh code. For fleet runs, each peer connection can require its own valid code; if codes differ per peer, run per-peer workers instead of one fleet invocation. Prefer `RDC_OTP` from a protected environment or operator input rather than command-line args.
+- **OTP is per connection.** `--otp`/`RDC_OTP` sends one 6–8 digit code after a 2FA challenge on that encrypted connection; it is never saved. A rejected code requires a new connection with a fresh code. For fleet runs, each peer connection can require its own valid code; if codes differ per peer, run per-peer workers instead of one fleet invocation. A previously enrolled trusted-device v2 token stored in the config for the matching server and verified peer identity can bypass the 2FA challenge when the host accepts it; tokens are encrypted at rest with the local machine UUID and are not portable across machines. Prefer `RDC_OTP` from a protected environment or operator input rather than command-line args.
 - **Do not use `--yes` or a peer's `allow_insecure` in automation.** Each explicitly allows an unsigned, unencrypted connection on a trusted network; neither is deletion/overwrite consent or can bypass a broken signed identity chain or send OTP over plaintext. Policy `allow_insecure` defaults to `false`; leave it false.
 - **Exact IDs.** Resolve names/tags to one exact numeric ID before acting; ambiguous matches fail rather than choosing arbitrarily. Security-sensitive scripts should use exact numeric IDs directly, not names or substrings.
 
@@ -189,7 +189,7 @@ timeout 90s env -i HOME=/var/lib/rdcli-deploy PATH=/usr/local/bin:/usr/bin:/bin 
       --parallel 4 --command-timeout 60s --json -- /usr/bin/uptime
 ```
 
-Select compatible interpreters for each run. With peer 2FA, each connection needs a valid OTP; one shared `--otp` cannot supply different per-peer codes.
+Select compatible interpreters for each run. With peer 2FA, each connection needs a valid OTP unless a stored trusted-device v2 token for that peer and server is accepted without a 2FA challenge; one shared `--otp` cannot supply different per-peer codes.
 
 ## Fleet validation and parallel worker
 
@@ -371,4 +371,4 @@ Before trusting this playbook on a real peer, obtain explicit approval per [docs
 4. `sh --stdin`, `--cd`, and `--env` behavior, 1 MiB boundary, invalid env rejection, interactive rejection, and Windows PowerShell status handling.
 5. Staged upload digest mismatch stops execution; cleanup removes only the exact job directory.
 6. Fleet validation rejects non-numeric/duplicate/oversized lists; per-host logs/rc are preserved; no automatic retry occurs.
-7. 2FA/OTP per-connection behavior and no live interoperability claim until an approved peer actually succeeds.
+7. 2FA/OTP per-connection behavior (including stored trusted-device v2 token reuse) and no live interoperability claim until an approved peer actually succeeds.

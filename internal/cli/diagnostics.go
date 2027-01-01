@@ -76,10 +76,7 @@ func runDiagnostics(cmd *cobra.Command, args []string) (err error) {
 		if isPolicyError(err) {
 			auditOutcome = "denied"
 		}
-		de := &hbb.DiagnosticError{Stage: "resolve", Code: "invalid_target", Message: "could not resolve one peer target"}
-		if isPolicyError(err) {
-			de = &hbb.DiagnosticError{Stage: "resolve", Code: "policy_denied", Message: err.Error()}
-		}
+		de := classifyDiagnosticDialError(err)
 		return writeDiagnostics(cmd, hbb.Diagnostics{Version: 1, Stage: de.Stage, Transport: "unknown", Error: de})
 	}
 	if err := beginAudit(cmd, AuditEvent{Action: cmd.Name(), PeerID: peerID, Server: server}); err != nil {
@@ -87,6 +84,16 @@ func runDiagnostics(cmd *cobra.Command, args []string) (err error) {
 	}
 	result := hbb.Probe(opts)
 	return writeDiagnostics(cmd, result)
+}
+
+func classifyDiagnosticDialError(err error) *hbb.DiagnosticError {
+	de := &hbb.DiagnosticError{Stage: "resolve", Code: "invalid_target", Message: "could not resolve one peer target"}
+	if isPolicyError(err) {
+		de = &hbb.DiagnosticError{Stage: "resolve", Code: "policy_denied", Message: err.Error()}
+	} else if hbb.IsTrustedDeviceError(err) {
+		de = &hbb.DiagnosticError{Stage: "resolve", Code: "trusted_device_unsupported", Message: err.Error()}
+	}
+	return de
 }
 
 func writeDiagnostics(cmd *cobra.Command, result hbb.Diagnostics) error {

@@ -24,8 +24,9 @@ const statusHelp = `Print a read-only health snapshot for this machine and, with
 Local checks always include the CLI version, config path, config file state
 (presence, regular-file type, and parse result), desktop GUI login token
 presence, and configured peer count. With a peer ref it adds the canonical
-peer ID, configured name, saved-password presence, allow_insecure setting,
-local tags, and target kind (direct IP or RustDesk ID).
+peer ID, configured name, saved-password presence, saved trusted-device
+credential presence, allow_insecure setting, local tags, and target kind
+(direct IP or RustDesk ID).
 
 For a peer it also checks reachability with the global --timeout: direct-IP
 targets get a plain TCP connect to host:port (default port 21118), and RustDesk
@@ -36,7 +37,9 @@ the snapshot reports probe skipped with a hint. Policy violations fail before
 network access.
 
 It does not test file, clipboard, screenshot, terminal, or tunnel permissions,
-does not modify local or remote state, and never prints secrets. The probe
+does not modify local or remote state unless --trust-device is explicitly
+passed (which requires config_write policy permission), and never prints
+secrets. The probe
 makes no screenshot request, but its default session may briefly activate
 desktop capture on the peer. Reachability, transport, and peer details are
 point-in-time observations, not guarantees.
@@ -56,34 +59,35 @@ type statusConfigJSON struct {
 }
 
 type statusJSON struct {
-	Version         int              `json:"version"`
-	OK              bool             `json:"ok"`
-	CLIVersion      string           `json:"cli_version"`
-	ConfigPath      string           `json:"config_path"`
-	Config          statusConfigJSON `json:"config"`
-	GUILogin        bool             `json:"gui_login"`
-	PeerCount       *int             `json:"peer_count"`
-	PeerID          string           `json:"peer_id,omitempty"`
-	PeerName        string           `json:"peer_name,omitempty"`
-	PasswordSaved   *bool            `json:"password_saved,omitempty"`
-	AllowInsecure   *bool            `json:"allow_insecure,omitempty"`
-	Tags            []string         `json:"tags,omitempty"`
-	TargetKind      string           `json:"target_kind,omitempty"`
-	Reachable       string           `json:"reachable,omitempty"`
-	ReachLatencyMS  *int64           `json:"reach_latency_ms,omitempty"`
-	ReachabilityErr string           `json:"reachability_error,omitempty"`
-	Probe           string           `json:"probe,omitempty"`
-	ProbeReason     string           `json:"probe_reason,omitempty"`
-	ProbeStage      string           `json:"probe_stage,omitempty"`
-	ProbeTransport  string           `json:"probe_transport,omitempty"`
-	ProbeSecured    *bool            `json:"probe_secured,omitempty"`
-	ProbeElapsedMS  *int64           `json:"probe_elapsed_ms,omitempty"`
-	ProbePlatform   *string          `json:"probe_platform,omitempty"`
-	ProbeHostname   *string          `json:"probe_hostname,omitempty"`
-	ProbeVersion    *string          `json:"probe_version,omitempty"`
-	ProbeErrorCode  string           `json:"probe_error_code,omitempty"`
-	ProbeError      string           `json:"probe_error,omitempty"`
-	Hints           []string         `json:"hints"`
+	Version            int              `json:"version"`
+	OK                 bool             `json:"ok"`
+	CLIVersion         string           `json:"cli_version"`
+	ConfigPath         string           `json:"config_path"`
+	Config             statusConfigJSON `json:"config"`
+	GUILogin           bool             `json:"gui_login"`
+	PeerCount          *int             `json:"peer_count"`
+	PeerID             string           `json:"peer_id,omitempty"`
+	PeerName           string           `json:"peer_name,omitempty"`
+	PasswordSaved      *bool            `json:"password_saved,omitempty"`
+	TrustedDeviceSaved *bool            `json:"trusted_device_saved,omitempty"`
+	AllowInsecure      *bool            `json:"allow_insecure,omitempty"`
+	Tags               []string         `json:"tags,omitempty"`
+	TargetKind         string           `json:"target_kind,omitempty"`
+	Reachable          string           `json:"reachable,omitempty"`
+	ReachLatencyMS     *int64           `json:"reach_latency_ms,omitempty"`
+	ReachabilityErr    string           `json:"reachability_error,omitempty"`
+	Probe              string           `json:"probe,omitempty"`
+	ProbeReason        string           `json:"probe_reason,omitempty"`
+	ProbeStage         string           `json:"probe_stage,omitempty"`
+	ProbeTransport     string           `json:"probe_transport,omitempty"`
+	ProbeSecured       *bool            `json:"probe_secured,omitempty"`
+	ProbeElapsedMS     *int64           `json:"probe_elapsed_ms,omitempty"`
+	ProbePlatform      *string          `json:"probe_platform,omitempty"`
+	ProbeHostname      *string          `json:"probe_hostname,omitempty"`
+	ProbeVersion       *string          `json:"probe_version,omitempty"`
+	ProbeErrorCode     string           `json:"probe_error_code,omitempty"`
+	ProbeError         string           `json:"probe_error,omitempty"`
+	Hints              []string         `json:"hints"`
 }
 
 func newStatusCmd() *cobra.Command {
@@ -112,6 +116,9 @@ func runStatus(cmd *cobra.Command, args []string) (err error) {
 	report, cfg := collectLocalStatus()
 	connectRef, _ := cmd.Flags().GetString("connect")
 	if connectRef == "" && len(args) == 0 {
+		if isTrustDeviceFlag(cmd) {
+			return usageErrorf("--trust-device requires a peer target; local-only status cannot enroll a trusted device")
+		}
 		if err := beginAudit(cmd, AuditEvent{Action: "status", Server: getServerFlag(cmd)}); err != nil {
 			return err
 		}
@@ -203,6 +210,7 @@ func runStatus(cmd *cobra.Command, args []string) (err error) {
 		diag := hbb.Probe(opts)
 		fillStatusProbe(&report, diag)
 	}
+	refreshStatusTrustedDevice(&report, id)
 
 	report.OK = statusLocalHealthy(&report) && report.Reachable == "online" &&
 		(report.Probe == "ok" || (report.Probe == "skipped" && report.ProbeReason == "insecure_consent_required"))
@@ -268,6 +276,8 @@ func fillStatusPeer(report *statusJSON, cfg *config.Config, id string, direct bo
 	report.PeerName = statusValue(peer.Name)
 	saved := peer.Password != ""
 	report.PasswordSaved = &saved
+	trustedSaved := peer.TrustedDeviceToken != ""
+	report.TrustedDeviceSaved = &trustedSaved
 	allow := peer.AllowInsecure
 	report.AllowInsecure = &allow
 	sort.Strings(tags)
@@ -280,6 +290,13 @@ func fillStatusPeer(report *statusJSON, cfg *config.Config, id string, direct bo
 	report.TargetKind = "rustdesk-id"
 	if direct {
 		report.TargetKind = "direct-ip"
+	}
+}
+
+func refreshStatusTrustedDevice(report *statusJSON, id string) {
+	if cfg, err := config.Load(); err == nil {
+		saved := cfg.Peers[id].TrustedDeviceToken != ""
+		report.TrustedDeviceSaved = &saved
 	}
 }
 
@@ -364,6 +381,7 @@ func writeStatus(cmd *cobra.Command, report statusJSON) error {
 			writeStatusLine("peer_id", report.PeerID)
 			writeStatusLine("peer_name", name)
 			writeStatusLine("password_saved", statusYesNo(report.PasswordSaved != nil && *report.PasswordSaved))
+			writeStatusLine("trusted_device_saved", statusYesNo(report.TrustedDeviceSaved != nil && *report.TrustedDeviceSaved))
 			writeStatusLine("allow_insecure", strconv.FormatBool(report.AllowInsecure != nil && *report.AllowInsecure))
 			writeStatusLine("tags", tags)
 			writeStatusLine("target_kind", report.TargetKind)
@@ -480,6 +498,21 @@ func buildStatusHints(report *statusJSON) []string {
 			switch report.ProbeErrorCode {
 			case "otp_required", "otp_failed", "otp_rejected":
 				add(fmt.Sprintf("provide a fresh code with --otp <code> or RDC_OTP, then rerun rdcli status %s", id))
+			case "trusted_device_unsupported":
+				add("the peer needs RustDesk 1.5.1+ with permanent-password login, 2FA, and trusted devices enabled")
+				add(fmt.Sprintf("rdcli auth trust %s", id))
+			case "trusted_device_rejected":
+				add(fmt.Sprintf("provide a fresh code with --otp <code> or RDC_OTP, then rerun rdcli status %s", id))
+				add(fmt.Sprintf("re-enroll with rdcli auth trust %s or --trust-device", id))
+				add(fmt.Sprintf("forget the saved credential with rdcli auth forget %s", id))
+			case "rate_limited":
+				add(fmt.Sprintf("wait before retrying rdcli status %s", id))
+			case "trusted_device_invalid", "trusted_device_save_failed", "trusted_device_clear_failed":
+				add(fmt.Sprintf("re-enroll with rdcli auth trust %s using a fresh --otp or RDC_OTP", id))
+				add("rdcli config check")
+				if report.TrustedDeviceSaved != nil && *report.TrustedDeviceSaved {
+					add(fmt.Sprintf("forget the saved credential with rdcli auth forget %s", id))
+				}
 			case "login_rejected":
 				add(fmt.Sprintf("update the saved password with rdcli connect %s", id))
 				add(fmt.Sprintf("then rerun rdcli status %s", id))
