@@ -515,7 +515,7 @@ func (ft *FileTransfer) receiveFiles(remotePath, localPath string, progress Prog
 		if err != nil {
 			return err
 		}
-		if td := msg.GetTestDelay(); td != nil {
+		if td := msg.GetTestDelay(); td != nil && !td.GetFromClient() {
 			if err := ft.sendTransferMessage(&pb.Message{Union: &pb.Message_TestDelay{TestDelay: td}}); err != nil {
 				return err
 			}

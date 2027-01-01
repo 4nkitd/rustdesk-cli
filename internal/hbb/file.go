@@ -37,6 +37,7 @@ type ProgressFunc func(filesDone, filesTotal int, doneBytes, totalBytes int64)
 
 // FileTransfer is a file-transfer session with a peer.
 type FileTransfer struct {
+	lastKeepalive        time.Time
 	conn                 *Conn
 	overwriteEnabled     bool
 	resumeEnabled        bool
@@ -127,7 +128,21 @@ func (ft *FileTransfer) transferReadDeadline() error {
 	return ft.conn.sc.SetReadDeadline(time.Now().Add(idle))
 }
 
+// transferKeepalive stays below the SEC30 of client silence after which the peer
+// closes the connection, even while it is sending a file (src/server/connection.rs).
+var transferKeepalive = 10 * time.Second
+
 func (ft *FileTransfer) recvTransferMessage() (*pb.Message, error) {
+	if ft.lastKeepalive.IsZero() {
+		ft.lastKeepalive = time.Now()
+	} else if time.Since(ft.lastKeepalive) > transferKeepalive {
+		ft.lastKeepalive = time.Now()
+		if err := ft.sendTransferMessage(&pb.Message{Union: &pb.Message_TestDelay{TestDelay: &pb.TestDelay{
+			Time: ft.lastKeepalive.UnixNano(), FromClient: true,
+		}}}); err != nil {
+			return nil, err
+		}
+	}
 	if err := ft.transferReadDeadline(); err != nil {
 		return nil, err
 	}
