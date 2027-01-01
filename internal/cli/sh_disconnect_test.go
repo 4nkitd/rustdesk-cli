@@ -83,7 +83,7 @@ func TestDisconnectKeySeenWhilePeerIsStalled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queue := newShInputQueue(key)
+	queue := newShInputQueue(key, nil)
 	peer := stalledPeer{make(chan struct{}), make(chan struct{})}
 	forwarded := make(chan error, 1)
 	go func() { forwarded <- queue.forward(context.Background(), peer) }()
@@ -119,7 +119,7 @@ func TestShInputQueueKeepsOrderAndStops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queue := newShInputQueue(key)
+	queue := newShInputQueue(key, nil)
 	reader, writer := io.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan error, 1)

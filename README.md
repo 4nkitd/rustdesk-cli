@@ -82,7 +82,7 @@ rdcli doctor home-pc --json
 rdcli bench home-pc --samples 5 --json
 ```
 
-Interactive `sh`: type `exit`, or press `Ctrl+Q` to disconnect locally even when the peer stops responding (`--disconnect-key ctrl-<letter>|none`). On Windows peers running RustDesk as a service, `exit` can look frozen due to an upstream bug ([rustdesk/rustdesk#17870](https://github.com/rustdesk/rustdesk/issues/17870)); press `Ctrl+Q`. Clear a half-typed command before disconnecting.
+Interactive `sh`: type `exit`, or press `Ctrl+Q` to disconnect locally even when the peer stops responding (`--disconnect-key ctrl-<letter>|none`). On Windows peers reporting RustDesk 1.5.5 or older, `exit` can look frozen when RustDesk runs as a service due to an upstream bug ([rustdesk/rustdesk#17870](https://github.com/rustdesk/rustdesk/issues/17870)); rdcli closes the session automatically after an `exit` command and four seconds of peer silence, and `Ctrl+Q` works immediately (`--exit-detect off` disables the fallback). Clear a half-typed command before disconnecting.
 
 ## Safety notes
 

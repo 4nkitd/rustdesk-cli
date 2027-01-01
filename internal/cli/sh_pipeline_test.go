@@ -240,7 +240,7 @@ func TestShPipelineEOFEncryptedDelayedOutput(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
 			opts, done := shPipelineMock(t, outcome, cancel)
-			err = runShInteractiveContext(ctx, opts, key)
+			err = runShInteractiveContext(ctx, opts, key, true)
 			switch outcome {
 			case "success", "open stdin":
 				if err != nil {

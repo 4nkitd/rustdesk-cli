@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Shell
+
+- Interactive `sh` to Windows peers reporting RustDesk 1.5.5 or older falls back to a local close when the peer never reports the shell exit (`exit`/`exit <n>`/`logout` followed by 4s of peer silence, apart from that command's echo and newline). This works around rustdesk/rustdesk#17870, fixed upstream after 1.5.5 in rustdesk/rustdesk#17884. Prompts, other output, or non-Enter typing disarm it; Enter restarts the wait; win32-input-mode, CSI u and modifyOtherKeys input are decoded. `--exit-detect off` disables it, independently of `--disconnect-key none`; piped stdin and fixed peers never arm it. Covered by unit tests; not yet run against a live Windows service peer. `Ctrl+Q` remains the immediate manual disconnect.
+
 ## v0.6.0
 
 ### Diagnostics and agents

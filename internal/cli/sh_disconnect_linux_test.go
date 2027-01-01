@@ -59,7 +59,7 @@ func TestDisconnectKeyInTerminal(t *testing.T) {
 	// request followed by the end of the connection.
 	opts, done := shPipelineMock(t, "disconnect", func() { _, _ = keyboard.Write([]byte{0x11}) })
 	result := make(chan error, 1)
-	go func() { result <- runShInteractiveContext(ctx, opts, key) }()
+	go func() { result <- runShInteractiveContext(ctx, opts, key, true) }()
 	for settings().Lflag&unix.ICANON != 0 {
 		if ctx.Err() != nil {
 			t.Fatal("terminal never entered raw mode")

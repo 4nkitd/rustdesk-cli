@@ -44,18 +44,22 @@ func parseDisconnectKey(name string) (*regexp.Regexp, error) {
 // peer that stops reading cannot keep the disconnect key from being seen.
 type shInputQueue struct {
 	key     *regexp.Regexp
+	exit    *shExitDetect
 	ready   chan struct{}
 	mu      sync.Mutex
 	pending []byte
 }
 
-func newShInputQueue(key *regexp.Regexp) *shInputQueue {
-	return &shInputQueue{key: key, ready: make(chan struct{}, 1)}
+func newShInputQueue(key *regexp.Regexp, exit *shExitDetect) *shInputQueue {
+	return &shInputQueue{key: key, exit: exit, ready: make(chan struct{}, 1)}
 }
 
 func (q *shInputQueue) Write(p []byte) (int, error) {
-	if q.key.Match(p) {
+	if q.key != nil && q.key.Match(p) {
 		return 0, errShDisconnect
+	}
+	if q.exit != nil {
+		q.exit.input(p)
 	}
 	q.mu.Lock()
 	q.pending = append(q.pending, p...)

@@ -135,7 +135,7 @@ Interactive shell:
 rdcli -c 1234567890 sh
 ```
 
-Type `exit`, or press `Ctrl+Q` to disconnect locally (works even if the remote shell/network hangs). `--disconnect-key ctrl-<letter>` changes it; `none` forwards every key. Disconnecting closes the remote terminal and its programs; clear any half-typed command first because RustDesk up to 1.5.5 sends a final newline on close. On Windows peers installed as a service, `exit` may end the shell without RustDesk reporting it (rustdesk#17870): the session looks frozen — press `Ctrl+Q`.
+Type `exit`, or press `Ctrl+Q` to disconnect locally (works even if the remote shell/network hangs). `--disconnect-key ctrl-<letter>` changes it; `none` forwards every key. Disconnecting closes the remote terminal and its programs; clear any half-typed command first because RustDesk up to 1.5.5 sends a final newline on close. On Windows peers reporting RustDesk 1.5.5 or older, `exit` may end the shell without RustDesk reporting it when RustDesk runs as a service (rustdesk#17870): the session looks frozen. rdcli closes it automatically after `exit`/`exit <n>`/`logout` plus 4s of peer silence (best effort; `--exit-detect off` disables it), and `Ctrl+Q` works immediately.
 
 ### Fleet run
 

@@ -38,6 +38,7 @@ func newShCmd() *cobra.Command {
 	cmd.Flags().String("script", "", "UTF-8 local script file or - for stdin (64 KiB maximum)")
 	cmd.Flags().String("interpreter", "", "required with --script: sh or powershell")
 	cmd.Flags().String("disconnect-key", defaultDisconnectKey, "key that closes an interactive session locally: ctrl-<letter>, or none to send every key to the peer")
+	cmd.Flags().String("exit-detect", defaultExitDetect, "close an interactive session when the remote shell exits without a close notice from affected Windows peers: auto or off")
 	return cmd
 }
 
@@ -100,6 +101,11 @@ func runSh(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return err
 	}
+	exitDetectName, _ := cmd.Flags().GetString("exit-detect")
+	exitDetect, err := parseExitDetect(exitDetectName)
+	if err != nil {
+		return err
+	}
 	if interactive {
 		if oneShotFlags || isJSONFlag(cmd) || cmd.Flags().Changed("interpreter") {
 			return usageErrorf("--json, --stdin, --cd, --interpreter and --env require a remote command or script")
@@ -107,6 +113,9 @@ func runSh(cmd *cobra.Command, args []string) (err error) {
 	} else {
 		if cmd.Flags().Changed("disconnect-key") {
 			return usageErrorf("--disconnect-key applies only to an interactive session")
+		}
+		if cmd.Flags().Changed("exit-detect") {
+			return usageErrorf("--exit-detect applies only to an interactive session")
 		}
 		command = strings.Join(remArgs, " ")
 		timeout, _ = cmd.Flags().GetDuration("command-timeout")
@@ -147,9 +156,13 @@ func runSh(cmd *cobra.Command, args []string) (err error) {
 	}
 	dialing = true
 	if interactive {
-		err := runShInteractiveContext(ctx, opts, disconnectKey)
+		err := runShInteractiveContext(ctx, opts, disconnectKey, exitDetect)
 		if err == errShDisconnect {
 			fmt.Fprintf(cmd.ErrOrStderr(), "\ndisconnected from %s\n", hbb.PrintableText(peerID))
+			return nil
+		}
+		if err == errShExitDetect {
+			fmt.Fprintf(cmd.ErrOrStderr(), "\nremote shell exited without a close notice (RustDesk issue #17870); closed %s locally\n", hbb.PrintableText(peerID))
 			return nil
 		}
 		return err
@@ -199,7 +212,7 @@ func readShStdin(r io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-func runShInteractiveContext(ctx context.Context, opts hbb.DialOpts, disconnectKey *regexp.Regexp) error {
+func runShInteractiveContext(ctx context.Context, opts hbb.DialOpts, disconnectKey *regexp.Regexp, exitDetect bool) error {
 	stdoutFd := int(os.Stdout.Fd())
 	cols, rows, err := term.GetSize(stdoutFd)
 	if err != nil || cols <= 0 || rows <= 0 {
@@ -260,8 +273,12 @@ func runShInteractiveContext(ctx context.Context, opts hbb.DialOpts, disconnectK
 		ts.Close()
 	}
 	var input io.Writer = ts
-	if raw && disconnectKey != nil {
-		queue := newShInputQueue(disconnectKey)
+	detector := newInteractiveExitDetect(raw, exitDetect, ts.Platform(), ts.PeerVersion(), func() { stopInput(errShExitDetect) })
+	if detector != nil {
+		defer detector.stop()
+	}
+	if raw && (disconnectKey != nil || detector != nil) {
+		queue := newShInputQueue(disconnectKey, detector)
 		input = queue
 		go func() { stopInput(queue.forward(inputCtx, ts)) }()
 	}
@@ -272,6 +289,9 @@ func runShInteractiveContext(ctx context.Context, opts hbb.DialOpts, disconnectK
 		n, err := ts.Read(buf)
 		if n > 0 {
 			screen.observe(buf[:n])
+			if detector != nil {
+				detector.observeOutput(buf[:n])
+			}
 			if _, werr := os.Stdout.Write(buf[:n]); werr != nil {
 				return werr
 			}

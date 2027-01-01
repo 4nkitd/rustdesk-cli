@@ -46,6 +46,8 @@ func (e *TerminalExitError) ExitCode() int { return e.Code }
 
 func (ts *TerminalSession) Platform() string { return ts.conn.PeerInfo().GetPlatform() }
 
+func (ts *TerminalSession) PeerVersion() string { return ts.conn.PeerInfo().GetVersion() }
+
 func (ts *TerminalSession) SetDeadline(deadline time.Time) error {
 	ts.mu.Lock()
 	ts.deadline = deadline
