@@ -477,6 +477,8 @@ go vet ./...
 
 AGPL-3.0 — this project ports wire-protocol details from the AGPL-licensed [RustDesk](https://github.com/rustdesk/rustdesk) sources.
 
+See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the people whose pull requests were merged.
+
 ---
 
 Like it? [Star the repo](https://github.com/4nkitd/rustdesk-cli) and tell me what you'd use it for. Issues, PRs, and wild feature requests are welcome.

@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Windows
+
+- `import-gui` finds `%APPDATA%\RustDesk\config\peers`, decrypts saved passwords with the machine GUID from the registry, reads pre-1.4.7 password blobs, names peers after their RustDesk alias, and finds `RustDesk_local.toml` in the config directory. Login tokens and old password formats were checked against synthetic fixtures; live Windows import and login were reported by the contributor. (#2, [#3](https://github.com/4nkitd/rustdesk-cli/pull/3) — @akacdev)
+- One-shot `sh` and `exec` complete on live Windows peers: the PowerShell runner waits for a boot marker before sending, and ConPTY cursor moves count as line breaks. Lost-input ordering has a unit test only; Windows 10 and service installs remain unverified. ([#9](https://github.com/4nkitd/rustdesk-cli/pull/9) — @andersonrfsilva)
+
+### Shell
+
+- Interactive `sh` handles `Ctrl+Q` locally to close the terminal and exit 0, configurable with `--disconnect-key ctrl-<letter>|none`. Also forwards `Ctrl+Z` as a keystroke on Windows consoles instead of treating it as end of input. (#5, [#6](https://github.com/4nkitd/rustdesk-cli/pull/6) — @akacdev)
+- RustDesk's `exit` freeze on Windows service peers (#4) is an upstream bug (rustdesk/rustdesk#17870); `Ctrl+Q` is a local way out and the README documents it.
+
+### Connections and transfers
+
+- `[peers."<ip>"]` accepts `allow_insecure = true` for direct-IP peers, replacing `--yes` per peer. Ignored for RustDesk IDs, still gated by policy `allow_insecure`, and not deletion or overwrite consent. (#7, [#8](https://github.com/4nkitd/rustdesk-cli/pull/8) — @akacdev)
+- File-transfer downloads send a `TestDelay` keepalive after 10 seconds of client silence, below the peer's 30-second limit. Silence while blocked in a single receive is not covered. ([#10](https://github.com/4nkitd/rustdesk-cli/pull/10) — @andersonrfsilva)
+
+### Contributors
+
+- Added [CONTRIBUTORS.md](CONTRIBUTORS.md) crediting @akacdev and @andersonrfsilva.
+
 ## v0.5.0
 
 ### Copy destinations and integrity
