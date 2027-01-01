@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.6.0
+
+### Diagnostics and agents
+
+- `rdcli status [<ref>]` prints a read-only snapshot: CLI version, config path and file state, desktop GUI login token presence, peer count, and for one peer its name, saved-password presence, `allow_insecure`, tags, target kind, reachability, and consent-aware probe. Plain output is deterministic `key: value` lines ending in `Hints:`; `--json` is schema version 1. Exit 0 requires a usable config (`ok` or `missing`) and, with a peer, reachability plus a successful probe (a probe skipped only for missing direct-IP consent also exits 0); exit 1 covers an unreadable, too-open, symlinked, oversized or unparsable config, or an offline/unreachable peer, or a failed probe. It never prints passwords, tokens, or file contents and changes no local or remote state; the probe's default session may briefly activate capture on the peer like `info`/`doctor`.
+- `rdcli bench <ref> [--samples N]` measures one connection: `connect_ms` through login, then `TestDelay` round trips (default 5, range 1–50) reported as min/p50/p95/max and per-sample milliseconds. `--timeout` bounds the whole run. It opens no shell, file transfer, tunnel, clipboard, or screenshot request; the default diagnostic login may briefly activate capture on the peer like `doctor`.
+- Added [SKILL.md](SKILL.md), an agent playbook covering install, discovery, safety rules, recipes, output contract, and troubleshooting, linked from the README.
 
 ### Windows
 
@@ -20,6 +26,10 @@
 ### Contributors
 
 - Added [CONTRIBUTORS.md](CONTRIBUTORS.md) crediting @akacdev and @andersonrfsilva.
+
+### Verification limits
+
+`status` and `bench` are covered by mock-peer tests, CLI exit-contract tests, and the race suite; no live-peer run is claimed for them. The merged Windows, shell, `allow_insecure`, and download-keepalive fixes carry the verification limits recorded against each entry above and in the pull requests, which include contributor-reported live results that the maintainer did not reproduce. Test runs in this repository use synthetic encrypted peers on loopback. See [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ## v0.5.0
 

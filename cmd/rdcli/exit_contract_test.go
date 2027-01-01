@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/4nkitd/rustdesk-cli/internal/cli"
+	"github.com/4nkitd/rustdesk-cli/internal/hbb"
+	pb "github.com/4nkitd/rustdesk-cli/internal/hbb/proto"
 )
 
 func TestExitContractHelperProcess(t *testing.T) {
@@ -140,6 +146,9 @@ func TestExitContractUsageErrors(t *testing.T) {
 		{"exec_missing_selector", []string{"exec", "--", "echo", "hi"}, "at least one --target or --tag"},
 		{"exec_bad_parallel", []string{"exec", "--target", "123456789", "--parallel", "0", "--", "echo", "hi"}, "--parallel"},
 		{"exec_bad_command_timeout", []string{"exec", "--target", "123456789", "--command-timeout", "0s", "--", "echo", "hi"}, "--command-timeout"},
+		{"bench_missing_target", []string{"bench"}, "no machine specified"},
+		{"bench_bad_samples", []string{"bench", "--samples", "0", "123456789"}, "--samples"},
+		{"bench_high_samples", []string{"bench", "--samples", "51", "123456789"}, "--samples"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, stdout, stderr := runExitContractProcess(t, false, append([]string{"main"}, tc.args...)...)
@@ -184,6 +193,191 @@ func TestExitContractDiagnosticsResolution(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExitContractBench(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		done := make(chan error, 1)
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				done <- err
+				return
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			sc := hbb.NewSecureConn(conn)
+			write := func(msg *pb.Message) error {
+				data, err := proto.Marshal(msg)
+				if err != nil {
+					return err
+				}
+				_, err = sc.Write(data)
+				return err
+			}
+			read := func() (*pb.Message, error) {
+				raw, err := sc.ReadMessage()
+				if err != nil {
+					return nil, err
+				}
+				msg := &pb.Message{}
+				if err := proto.Unmarshal(raw, msg); err != nil {
+					return nil, err
+				}
+				return msg, nil
+			}
+			if _, err := read(); err != nil {
+				done <- err
+				return
+			}
+			if err := write(&pb.Message{Union: &pb.Message_Hash{Hash: &pb.Hash{Salt: "salt", Challenge: "challenge"}}}); err != nil {
+				done <- err
+				return
+			}
+			if _, err := read(); err != nil {
+				done <- err
+				return
+			}
+			if err := write(&pb.Message{Union: &pb.Message_LoginResponse{LoginResponse: &pb.LoginResponse{
+				Union: &pb.LoginResponse_PeerInfo{PeerInfo: &pb.PeerInfo{Version: "1.4.1"}},
+			}}}); err != nil {
+				done <- err
+				return
+			}
+			const samples = 2
+			for i := 0; i < samples; i++ {
+				msg, err := read()
+				if err != nil {
+					done <- err
+					return
+				}
+				if msg.GetTestDelay() == nil || !msg.GetTestDelay().GetFromClient() {
+					done <- errors.New("expected TestDelay request")
+					return
+				}
+				if err := write(msg); err != nil {
+					done <- err
+					return
+				}
+			}
+			if _, err := read(); err == nil {
+				done <- errors.New("benchmark left connection open")
+				return
+			}
+			done <- nil
+		}()
+		addr := ln.Addr().String()
+		code, stdout, stderr := runExitContractProcess(t, false, "main", "bench", "--yes", "--samples", "2", "--timeout", "2s", "--json", addr)
+		if code != 0 || (stderr != "" && !strings.Contains(stderr, "warning: connection is unencrypted")) {
+			t.Fatalf("exit = %d stderr=%q stdout=%q", code, stderr, stdout)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(stdout), &obj); err != nil {
+			t.Fatalf("invalid JSON %q: %v", stdout, err)
+		}
+		if obj["version"] != float64(1) || obj["id"] != addr || obj["transport"] != "direct" || obj["secured"] != false || obj["samples"] != float64(2) {
+			t.Fatalf("unexpected bench JSON: %v", obj)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("mock peer did not finish")
+		}
+	})
+
+	t.Run("stalled peer exits 1", func(t *testing.T) {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			var buf [1]byte
+			for {
+				if _, err := conn.Read(buf[:]); err != nil {
+					return
+				}
+			}
+		}()
+		code, stdout, stderr := runExitContractProcess(t, false, "main", "bench", "--yes", "--samples", "1", "--timeout", "150ms", "--json", ln.Addr().String())
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1; stdout=%q stderr=%q", code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "bench:") {
+			t.Fatalf("stderr = %q, want bench failure", stderr)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(stdout), &obj); err != nil {
+			t.Fatalf("invalid error JSON %q: %v", stdout, err)
+		}
+		if obj["version"] != float64(1) || obj["success"] != false || !strings.Contains(fmt.Sprint(obj["error"]), "bench:") {
+			t.Fatalf("unexpected error JSON: %v", obj)
+		}
+		select {
+		case <-closed:
+		case <-time.After(time.Second):
+			t.Fatal("stalled peer connection was not closed")
+		}
+	})
+}
+
+func TestExitContractStatus(t *testing.T) {
+	t.Run("local json exit 0", func(t *testing.T) {
+		code, stdout, stderr := runExitContractProcess(t, false, "main", "status", "--json")
+		if code != 0 || stderr != "" {
+			t.Fatalf("got exit=%d stderr=%q; want exit=0 and empty stderr; stdout=%q", code, stderr, stdout)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(stdout), &obj); err != nil {
+			t.Fatalf("invalid JSON %q: %v", stdout, err)
+		}
+		if obj["version"] != float64(1) || obj["ok"] != true {
+			t.Fatalf("unexpected status JSON: %v", obj)
+		}
+	})
+
+	t.Run("local plain exit 0", func(t *testing.T) {
+		code, stdout, stderr := runExitContractProcess(t, false, "main", "status")
+		if code != 0 || stderr != "" || !strings.Contains(stdout, "config: missing") || !strings.Contains(stdout, "Hints:\n") {
+			t.Fatalf("got exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+	})
+
+	t.Run("unusable config exits 1", func(t *testing.T) {
+		code, stdout, stderr := runExitContractProcess(t, true, "main", "status", "--json")
+		if code != 1 || stderr != "" {
+			t.Fatalf("got exit=%d stderr=%q; want silent exit=1; stdout=%q", code, stderr, stdout)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(stdout), &obj); err != nil {
+			t.Fatalf("invalid JSON %q: %v", stdout, err)
+		}
+		if obj["version"] != float64(1) || obj["ok"] != false {
+			t.Fatalf("unexpected status JSON: %v", obj)
+		}
+	})
+
+	t.Run("usage error exits 2", func(t *testing.T) {
+		code, stdout, stderr := runExitContractProcess(t, false, "main", "status", "123456789", "987654321")
+		if code != 2 || stdout != "" || stderr == "" {
+			t.Fatalf("got exit=%d stdout=%q stderr=%q; want exit=2, empty stdout and a stderr diagnostic", code, stdout, stderr)
+		}
+	})
 }
 
 func TestExitContractRuntimeError(t *testing.T) {
@@ -238,7 +432,7 @@ func TestExitContractCommandGroupHelp(t *testing.T) {
 
 func TestExitContractHelpWithoutCredentials(t *testing.T) {
 	for _, name := range []string{
-		"", "connect", "disconnect", "auth", "version", "ping", "tunnel", "ls", "cp",
+		"", "connect", "disconnect", "auth", "version", "ping", "status", "bench", "tunnel", "ls", "cp",
 		"sh", "exec", "devices", "tag", "import-gui", "import", "clipboard", "info", "doctor",
 		"mkdir", "rm", "rename", "screenshot",
 	} {

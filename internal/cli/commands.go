@@ -33,6 +33,8 @@ func NewRootCmd() *cobra.Command {
 		newClipboardCmd(),
 		newInfoCmd(),
 		newDoctorCmd(),
+		newStatusCmd(),
+		newBenchCmd(),
 		newMkdirCmd(),
 		newRmCmd(),
 		newRenameCmd(),

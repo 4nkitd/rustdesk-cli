@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var version = "v0.5.0"
+var version = "v0.6.0"
 
 type versionJSON struct {
 	Version    int    `json:"version"`

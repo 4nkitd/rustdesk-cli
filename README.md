@@ -46,6 +46,8 @@ go install github.com/4nkitd/rustdesk-cli/cmd/rdcli@latest
 
 ## Quick start
 
+Agents: read [SKILL.md](SKILL.md) before installing or automating rdcli.
+
 ```sh
 # 1. Pull your machines + passwords from the desktop app (optional but handy)
 rdcli import-gui
@@ -243,6 +245,18 @@ Text must be UTF-8 and at most 1 MiB. The commands never access the local OS cli
 
 Clipboard commands use a default desktop session, which may briefly activate remote video capture before subscriptions are disabled. They do not provide background clipboard synchronization.
 
+### `rdcli status [<ref>]`
+
+```sh
+rdcli status
+rdcli status home-pc
+rdcli -c home-pc status --json
+```
+
+Print a read-only health snapshot: CLI version, config path and file state, desktop GUI login token presence, and peer count. With a peer ref it adds the configured name, tags, saved-password presence, `allow_insecure`, target kind (direct IP or RustDesk ID), reachability, and a probe result. It never prints passwords, tokens, or file contents.
+
+Reachability uses a TCP connect for direct-IP targets and a rendezvous online query for RustDesk IDs, bounded by `--timeout`. When reachable and allowed by the resolved dial consent, it runs the same probe as `info`/`doctor`. An insecure direct peer without `--yes` or `allow_insecure = true` is reported as `probe: skipped` with a hint instead of failing, and policy denials fail before network access. Plain output is deterministic `key: value` lines followed by a `Hints:` block; `--json` emits one schema-version-1 object where `ok` reflects the health result. Exit 0 means the config is usable (state `ok` or `missing`) and, for a peer, it was reachable and the probe succeeded (a probe skipped only for missing direct-IP consent also exits 0); exit 1 means the config is unreadable, unusable, or fails to parse, or the peer is offline, unreachable, or the probe failed; exit 2 is a usage error. The probe makes no screenshot request, but its default desktop session may briefly activate capture on the peer like `info`/`doctor`. It does not test terminal, file, clipboard, screenshot, or tunnel permissions or modify local or remote state. Reachability, transport, and peer details are point-in-time observations, not guarantees.
+
 ### `rdcli info [<ref>]` / `rdcli doctor [<ref>]`
 
 ```sh
@@ -250,9 +264,37 @@ rdcli -c home-pc info --json
 rdcli -c home-pc doctor
 ```
 
-Both commands connect to one peer, authenticate, report the connection and peer information, and close the session. They are networked probes, not local-only checks. Output includes transport, security state, advertised capabilities, observed permissions, and failure stage; missing observations remain unknown. Both support `--json` and peer `--otp`/`RDC_OTP`.
+Run `rdcli status [<ref>]` first for a read-only local and reachability snapshot; `info` and `doctor` are the full live connection probes. Both commands connect to one peer, authenticate, report the connection and peer information, and close the session. They are networked probes, not local-only checks. Output includes transport, security state, advertised capabilities, observed permissions, and failure stage; missing observations remain unknown. Both support `--json` and peer `--otp`/`RDC_OTP`.
 
 Success does not establish permission to transfer files, run terminals, or open tunnels. `--timeout` applies to each connection phase and separately to authentication. The probe makes no screenshot request and retains no screen content, but its default desktop session may briefly activate capture on the peer.
+
+### `rdcli bench <ref> [--samples N]`
+
+```sh
+rdcli -c home-pc bench
+rdcli -c home-pc bench --samples 10
+rdcli -c home-pc bench --samples 5 --json
+```
+
+Measure one connection and round-trip latency to a peer. `bench` connects once with the default diagnostic login, records `connect_ms` for dialing, the secure handshake, and login, then sends `--samples` (default 5, range 1–50) `TestDelay` keepalive round trips and waits for each echo. `--timeout` bounds the whole benchmark, including every sample. It is read-only apart from those `TestDelay` keepalives and the default diagnostic login, which may briefly start desktop capture on the peer like `doctor`; it opens no shell, terminal, file transfer, tunnel, clipboard, or screenshot request. Results are observations of one moment, not guarantees about peer or link health.
+
+Plain output is deterministic `key: value` lines:
+
+```text
+version: 1
+id: 1234567890
+transport: direct
+secured: true
+connect_ms: 42.1
+samples: 5
+rtt_min_ms: 12.4
+rtt_p50_ms: 13.0
+rtt_p95_ms: 18.7
+rtt_max_ms: 18.7
+rtt_samples_ms: 12.4, 13.0, 12.8, 13.2, 18.7
+```
+
+`transport` is `direct` or `relay` as observed while dialing. Latencies are milliseconds rounded to one decimal place; percentiles use nearest-rank order statistics. `--json` emits one v1 object with fields `version`, `id`, `transport`, `secured`, `connect_ms`, `samples`, `rtt_min_ms`, `rtt_p50_ms`, `rtt_p95_ms`, `rtt_max_ms`, and `rtt_samples_ms`. Failures use the shared structured error object and exit 1; invalid `--samples` is a usage error (exit 2). Insecure direct connections still require `--yes`, per-peer `allow_insecure`, and policy permission.
 
 ### `rdcli tunnel <ref> -L <lport>:<rhost>:<rport> [--once]`
 
@@ -339,7 +381,7 @@ Global flags constrain and record commands:
 | `--policy <path>` | `RDC_POLICY` | Strict JSON policy, schema version 1 |
 | `--audit-log <path>` | `RDC_AUDIT_LOG` | Append JSONL audit records |
 
-A policy is strict JSON with `version: 1`, `allowed_servers`, `allowed_peers`, `allowed_tags`, `read_only`, and `allow_*` booleans: `allow_exec`, `allow_tunnel`, `allow_copy`, `allow_file_mutation`, `allow_screenshot`, `allow_clipboard_get`, `allow_clipboard_set`, `allow_config_write`, and `allow_insecure`. `allow_insecure` defaults to `false`; all other `allow_*` flags default to `true`. Allowlist arrays, when present, must be non-empty. `read_only` denies `exec`, `tunnel`, `copy`, file mutation, `clipboard_set`, and config writes; read commands (`ls`, `ping`, `info`/`doctor`, `devices`, `tag ls`) remain allowed subject to server/peer policy and are audited.
+A policy is strict JSON with `version: 1`, `allowed_servers`, `allowed_peers`, `allowed_tags`, `read_only`, and `allow_*` booleans: `allow_exec`, `allow_tunnel`, `allow_copy`, `allow_file_mutation`, `allow_screenshot`, `allow_clipboard_get`, `allow_clipboard_set`, `allow_config_write`, and `allow_insecure`. `allow_insecure` defaults to `false`; all other `allow_*` flags default to `true`. Allowlist arrays, when present, must be non-empty. `read_only` denies `exec`, `tunnel`, `copy`, file mutation, `clipboard_set`, and config writes; read commands (`ls`, `ping`, `status`, `bench`, `info`/`doctor`, `devices`, `tag ls`) remain allowed subject to server/peer policy and are audited.
 
 `allowed_servers` restricts the rendezvous server and, when `api_server`/`api_username`/`api_password` are configured, the API server host:port (include its explicit default port such as `:443` or `:80` when a server allowlist is active). `allowed_tags` evaluates local config tags; `exec --tag` selects devices from the local/address-book source, so a tag present only in the address book does not satisfy `allowed_tags` unless the peer is in `allowed_peers` or locally tagged. `import-gui` preflights every imported/migrated ID against the original config and rejects the whole import before mutation if policy would be violated. Policy violations fail before dialing or mutating anything; `info`/`doctor` policy denials report code `policy_denied` with exit 1.
 
@@ -347,7 +389,7 @@ Audit logs append JSONL records shaped `{"version":1,"time":"...","action":"..."
 
 ## JSON output
 
-Commands with structured output (`devices`, `devices search`, `tag ls`, `ping`, `ls`, `cp`, `mkdir`/`rm`/`rename`, `screenshot`, `clipboard`, `info`/`doctor`, `exec`, `auth status`, `version`, `config check`) emit JSON on stdout with `--json`. `version --json` includes schema version, CLI version, Go version, OS, and architecture. `auth status` uses schema version 2 with credential-presence metadata only. Commands that route failures through the shared error path emit `{"version":1,"success":false,"error":"..."}` on stdout as well as the human message on stderr and a nonzero exit; command-specific failure schemas retain their operation/success/error fields. An offline `ping` is a normal probe result (exit 1) with no error object. `exec --json` emits its results object with `success:false` and aggregate exit 1 when any host fails. If writing JSON itself fails, output can be partial and the write error is reported on stderr.
+Commands with structured output (`devices`, `devices search`, `tag ls`, `ping`, `status`, `bench`, `ls`, `cp`, `mkdir`/`rm`/`rename`, `screenshot`, `clipboard`, `info`/`doctor`, `exec`, `auth status`, `version`, `config check`) emit JSON on stdout with `--json`. `version --json` includes schema version, CLI version, Go version, OS, and architecture. `auth status` uses schema version 2 with credential-presence metadata only. Commands that route failures through the shared error path emit `{"version":1,"success":false,"error":"..."}` on stdout as well as the human message on stderr and a nonzero exit; command-specific failure schemas retain their operation/success/error fields. An offline `ping` is a normal probe result (exit 1) with no error object. `exec --json` emits its results object with `success:false` and aggregate exit 1 when any host fails. If writing JSON itself fails, output can be partial and the write error is reported on stderr.
 
 One-shot `sh`, `session` and `job` also support `--json`. Interactive `sh` and `tunnel --once` are streams. `cp` progress and completion go to stderr.
 
@@ -449,7 +491,7 @@ The wire protocol details were ported from the AGPL-licensed RustDesk sources, s
 
 ## Release status
 
-This guide describes **v0.5.0**. See the [changelog](CHANGELOG.md#v050) for copy destination changes and automation limits. Check the [latest stable release](https://github.com/4nkitd/rustdesk-cli/releases/latest) and `rdcli version` before using new flags.
+This guide describes **v0.6.0**. See the [changelog](CHANGELOG.md#v060) for `status`, `bench`, Windows fixes, the `Ctrl+Q` disconnect key, `allow_insecure`, and download keepalive, plus the verification limits of each. Check the [latest stable release](https://github.com/4nkitd/rustdesk-cli/releases/latest) and `rdcli version` before using new flags.
 
 Security changes reject invalid signed peer identities even with `--yes`, confine download paths, keep authentication status output to metadata, require private regular config files, validate API HTTPS/redirects, redact debug/peer/audit text, and enforce policy/audit preflight before dialing or mutating. `--yes` can explicitly allow a missing-identity plaintext connection; it cannot bypass a broken signed identity chain or permit sending an OTP over an unencrypted connection.
 

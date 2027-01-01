@@ -56,10 +56,7 @@ type configCheckResult struct {
 	Status  string `json:"status"`
 }
 
-func runConfigCheck(cmd *cobra.Command, args []string) error {
-	if len(args) != 0 {
-		return usageErrorf("usage: rdcli config check")
-	}
+func inspectConfig() (configCheckResult, error) {
 	path := config.Path()
 	result := configCheckResult{Path: path, Type: "missing", Mode: "-", Owner: "-", Status: "missing (not created yet)"}
 	info, statErr := os.Lstat(path)
@@ -67,32 +64,43 @@ func runConfigCheck(cmd *cobra.Command, args []string) error {
 		if !os.IsNotExist(statErr) {
 			result.Type = "unreadable"
 			result.Status = "unreadable"
-			if err := writeConfigCheck(cmd, result); err != nil {
-				return err
-			}
-			return fmt.Errorf("config check: %w", statErr)
+			return result, statErr
 		}
-	} else {
-		result.Exists = true
-		result.Mode = fmt.Sprintf("%04o", info.Mode().Perm())
-		result.Owner, result.OwnerOK = describeOwner(info)
-		switch {
-		case info.Mode()&os.ModeSymlink != 0:
-			result.Type = "symlink"
-			result.Status = "symlink rejected"
-		case !info.Mode().IsRegular():
-			result.Type = "non-regular"
-			result.Status = "non-regular file rejected"
-		case runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0:
-			result.Type = "regular"
-			result.Status = fmt.Sprintf("permissions too open; run: chmod 600 %s", path)
-		case info.Size() > config.MaxConfigBytes:
-			result.Type = "regular"
-			result.Status = fmt.Sprintf("larger than %d bytes", config.MaxConfigBytes)
-		default:
-			result.Type = "regular"
-			result.Status = "ok"
+		return result, nil
+	}
+	result.Exists = true
+	result.Mode = fmt.Sprintf("%04o", info.Mode().Perm())
+	result.Owner, result.OwnerOK = describeOwner(info)
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		result.Type = "symlink"
+		result.Status = "symlink rejected"
+	case !info.Mode().IsRegular():
+		result.Type = "non-regular"
+		result.Status = "non-regular file rejected"
+	case runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0:
+		result.Type = "regular"
+		result.Status = fmt.Sprintf("permissions too open; run: chmod 600 %s", path)
+	case info.Size() > config.MaxConfigBytes:
+		result.Type = "regular"
+		result.Status = fmt.Sprintf("larger than %d bytes", config.MaxConfigBytes)
+	default:
+		result.Type = "regular"
+		result.Status = "ok"
+	}
+	return result, nil
+}
+
+func runConfigCheck(cmd *cobra.Command, args []string) error {
+	if len(args) != 0 {
+		return usageErrorf("usage: rdcli config check")
+	}
+	result, err := inspectConfig()
+	if err != nil {
+		if writeErr := writeConfigCheck(cmd, result); writeErr != nil {
+			return writeErr
 		}
+		return fmt.Errorf("config check: %w", err)
 	}
 	return writeConfigCheck(cmd, result)
 }
